@@ -278,3 +278,20 @@ test('providers keep separate catalogues, records and preferences; the original 
   assert.equal((await store.load('sb2')).entries.length, 3);
   assert.equal((await store.save(second, many('B', 1), { ns: 'bad/ns' })).state, 'invalid');
 });
+
+test('an interrupted save leaves no orphan chunks and never touches other providers', async () => {
+  const indexed = fakeIndexedDB({ commitDelay: 1 });
+  const many = (tag, count) => Array.from({ length: count }, (_, index) => ({ url: `https://media.invalid/${tag}/${index}.ts`, name: tag + index }));
+  const base = createStore({ indexedDB: indexed });
+  assert.equal((await base.save('https://a.invalid/list', many('A', 1000))).state, 'complete');
+  assert.equal((await base.save('https://b.invalid/list', many('B', 1000), { ns: 'sb' })).state, 'complete');
+  const chunkKeys = async () => { const keys = []; const db = await new Promise(resolve => { const request = indexed.open(); request.onsuccess = () => resolve(request.result); }); await new Promise(resolve => { const request = db.transaction().objectStore('chunks').openKeyCursor(); request.onsuccess = () => { if (!request.result) { resolve(); return; } keys.push(String(request.result.primaryKey)); request.result.continue(); }; }); return keys; };
+  const before = (await chunkKeys()).length;
+  let batches = 0;
+  const slow = createStore({ indexedDB: indexed, batchChunks: 1, yieldTask: () => { batches += 1; if (batches === 3) slow.cancel(); return Promise.resolve(); } });
+  assert.equal((await slow.save('https://b.invalid/list', many('C', 3000), { ns: 'sb' })).state, 'cancelled');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal((await chunkKeys()).length, before, 'Batches of the cancelled save were swept');
+  assert.equal((await base.load()).entries.length, 1000);
+  assert.equal((await base.load('sb')).entries[0].name, 'B0');
+});
