@@ -56,7 +56,7 @@
     var yieldTask = options.yieldTask || function () { return new Promise(function (resolve) { setTimeout(resolve, 0); }); };
     var databasePromise = null;
     var activeWrite = null;
-    var writingRevision = null; var writingKeyPrefix = '';
+    var writingRevision = null; var writingKeyPrefix = ''; var saveSerial = 0;
     var writeGeneration = 0;
     function open() {
       if (!indexed) return Promise.reject(new Error('unsupported'));
@@ -139,7 +139,39 @@
     // catalogue is stored. Nothing references the new revision until the final
     // transaction switches the 'active' record, so a cancel or failure keeps
     // the previous catalogue; orphan chunks are removed by the next cleanup.
+    // A cancelled or failed save can leave committed batches behind; they are
+    // swept once no newer save has started. The startup sweep covers the rest.
     async function save(source, entries, saveOptions) {
+      var mine = ++saveSerial;
+      var result = await saveCatalogue(source, entries, saveOptions);
+      if (result.state !== 'complete' && result.state !== 'invalid' && saveSerial === mine) { writingRevision = null; sweep(); }
+      return result;
+    }
+    // Delete chunks that no provider's committed catalogue references, never
+    // touching the chunks of a save in progress.
+    async function sweep() {
+      try {
+        var database = await open();
+        var read = database.transaction('meta', 'readonly'); var meta = read.objectStore('meta');
+        var keys = await new Promise(function (resolve, reject) {
+          var found = []; var request = meta.openKeyCursor();
+          request.onsuccess = function () { var cursor = request.result; if (!cursor) { resolve(found); return; } var key = String(cursor.primaryKey); if (key === 'active' || key.indexOf('active@') === 0) found.push(key); cursor.continue(); };
+          request.onerror = function () { reject(request.error); };
+        });
+        var records = await Promise.all(keys.map(function (key) { return requestResult(meta.get(key)); }));
+        await transactionDone(read);
+        var keep = []; records.forEach(function (record, index) { if (record && record.revision) keep.push(chunkPrefix(keys[index] === 'active' ? '' : keys[index].slice(7)) + record.revision + ':'); });
+        var write = database.transaction('chunks', 'readwrite'); var chunks = write.objectStore('chunks');
+        var request = chunks.openKeyCursor();
+        request.onsuccess = function () {
+          var cursor = request.result; if (!cursor) return; var key = String(cursor.primaryKey);
+          if (!(writingRevision && key.indexOf(writingKeyPrefix) === 0) && !keep.some(function (prefix) { return key.indexOf(prefix) === 0; })) chunks.delete(cursor.primaryKey);
+          cursor.continue();
+        };
+        await transactionDone(write); return { state: 'complete' };
+      } catch (_) { return { state: 'error' }; }
+    }
+    async function saveCatalogue(source, entries, saveOptions) {
       if (!source || !entries || !entries.length) return { state: 'invalid' };
       saveOptions = saveOptions || {};
       var ns = saveOptions.ns || ''; if (!validNamespace(ns)) return { state: 'invalid' };
@@ -283,7 +315,7 @@
       if (!activeWrite) { writeGeneration += 1; return true; }
       try { activeWrite.abort(); writeGeneration += 1; activeWrite = null; return true; } catch (_) { return false; }
     }
-    return { load: load, save: save, clear: clear, clearCatalog: clearCatalog, clearProvider: clearProvider, cancel: cancel, saveHiddenGroups: saveHiddenGroups, saveLiveTransport: saveLiveTransport, loadMeta: loadMeta, saveMeta: saveMeta };
+    return { load: load, save: save, sweep: sweep, clear: clear, clearCatalog: clearCatalog, clearProvider: clearProvider, cancel: cancel, saveHiddenGroups: saveHiddenGroups, saveLiveTransport: saveLiveTransport, loadMeta: loadMeta, saveMeta: saveMeta };
   }
   return { createStore: createStore, sameAccount: sameAccount, scopedKey: scopedKey, CHUNK_SIZE: CHUNK_SIZE };
 }));
