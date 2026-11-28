@@ -354,7 +354,14 @@ async function main() {
     await current(0);
     assert.equal(await page.locator('video').evaluate(video => video.src), 'https://provider.example.test/live/user/pass/42.m3u8');
     assert.equal(await page.locator('#channels [data-favorite-index="0"]').getAttribute('aria-pressed'), 'true');
-    const catalog = await page.evaluate(() => window.LGCatalogStore.createStore().load());
+    // The second link became a second provider; the first one is kept.
+    const catalog = await page.evaluate(async () => {
+      const store = window.LGCatalogStore.createStore(); const meta = (await store.loadMeta(['sources'])).records.sources;
+      const active = meta.list.find(item => item.id === meta.activeId);
+      return Object.assign(await store.load(active.ns), { providers: meta.list.length, firstKept: (await store.load(meta.list[0].ns)).source });
+    });
+    assert.equal(catalog.providers, 2);
+    assert.equal(catalog.firstKept, 'https://catalog.example.test/list');
     assert.equal(catalog.source, nativePlaylist);
     assert.equal(catalog.entries[0].url, 'https://provider.example.test/user/pass/42');
     assert.equal(catalog.liveTransport, 'hls');

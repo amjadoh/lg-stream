@@ -93,6 +93,14 @@
   // position. Everything below is applied once per catalogue or edit and is
   // never touched on the playback path.
   var sourceList = []; var activeSourceId = null; var sourcesLoaded = false;
+  // Up to three providers are kept; exactly one catalogue is loaded at a time.
+  // Each provider's data lives in its own namespace (catalog-store.js); the
+  // provider from before multi-provider support keeps namespace '' and its
+  // original keys. activeNs is the namespace of the loaded provider.
+  var PROVIDER_LIMIT = 3; var PROVIDER_META_KEYS = ['customization', 'known-keys', 'new-keys', 'series-catalog'];
+  var activeNs = ''; var shownSourceId = null;
+  function nsOf(source) { return source && source.ns ? source.ns : ''; }
+  function localKey(base, ns) { ns = ns === undefined ? activeNs : ns; return ns ? base + '@' + ns : base; }
   var catalogMeta = { customization: null, knownKeys: null, newKeys: null, seriesCatalog: null };
   // Series categories from the provider's Xtream API (get_series_categories +
   // get_series), kept on the TV per catalogue revision; null until known.
@@ -454,13 +462,13 @@
     if (!activeCatalogRevision || !sources.length) return;
     try {
       // Persist the provider-order index so existing saved views survive display reordering.
-      localStorage.setItem(VIEW_KEY, JSON.stringify({ revision: activeCatalogRevision, section: activeSection, category: activeCategory, filterVersion: 3, groupIndex: sectionIndex().groups.indexOf(activeGroup), sort: contentSort, sortReverse: sortReverse, selected: selected, favorites: Object.keys(favorites).map(Number), channelWindowStart: watchChannels === null ? channelWindowStart : watchChannelsWindow, contentWindowStart: contentWindowStart, groupScrollTop: $('groups').scrollTop, channelScrollTop: $('channels').scrollTop, contentScrollTop: $('movie-browser').scrollTop, detailsOpen: !!detailsOpen }));
+      localStorage.setItem(localKey(VIEW_KEY), JSON.stringify({ revision: activeCatalogRevision, section: activeSection, category: activeCategory, filterVersion: 3, groupIndex: sectionIndex().groups.indexOf(activeGroup), sort: contentSort, sortReverse: sortReverse, selected: selected, favorites: Object.keys(favorites).map(Number), channelWindowStart: watchChannels === null ? channelWindowStart : watchChannelsWindow, contentWindowStart: contentWindowStart, groupScrollTop: $('groups').scrollTop, channelScrollTop: $('channels').scrollTop, contentScrollTop: $('movie-browser').scrollTop, detailsOpen: !!detailsOpen }));
     } catch (_) {}
   }
   function scheduleViewSave() { if (unloading) return; clearTimeout(viewTimer); viewTimer = setTimeout(function () { saveViewState(detailsIndex !== null); }, 120); }
   function readViewState(revision) {
     try {
-      var state = JSON.parse(localStorage.getItem(VIEW_KEY) || 'null');
+      var state = JSON.parse(localStorage.getItem(localKey(VIEW_KEY)) || 'null');
       return state && state.revision === revision ? state : null;
     } catch (_) { return null; }
   }
@@ -558,7 +566,7 @@
   function loadSeriesCatalog(source, revision, attempt) {
     if (source !== activePlaylistUrl || revision !== activeCatalogRevision || document.hidden || unloading) return;
     if (playlistRunning) { scheduleSeriesCatalog(); return; }
-    seriesCatalogTried = attempt;
+    seriesCatalogTried = attempt; var ns = activeNs;
     var controller = new AbortController(); seriesCatalogRequest = controller;
     var timeout = setTimeout(function () { controller.abort(); }, 90000);
     Promise.all([fetchJson(api.xtreamApiUrl(source, 'get_series_categories'), controller), fetchJson(api.xtreamApiUrl(source, 'get_series'), controller)]).then(function (replies) {
@@ -567,7 +575,7 @@
       var catalog = api.seriesCatalog(replies[0], replies[1]); if (!catalog) return;
       seriesCatalog = { categories: catalog.categories, series: catalog.series, revision: revision };
       catalogMeta.seriesCatalog = { key: 'series-catalog', source: source, revision: revision, savedAt: Date.now(), categories: catalog.categories, series: catalog.series };
-      catalogStore.saveMeta([catalogMeta.seriesCatalog]);
+      catalogStore.saveMeta([catalogMeta.seriesCatalog], null, ns);
       refreshSeriesView();
     });
   }
@@ -602,7 +610,7 @@
     }
     if (document.hidden || unloading) return Promise.resolve(false);
     var view = automaticReleasedView; var generation = sourceGeneration;
-    automaticRestorePromise = catalogStore.load().then(function (saved) {
+    automaticRestorePromise = catalogStore.load(activeNs).then(function (saved) {
       if (generation !== sourceGeneration) return false;
       if (document.hidden || unloading) return false;
       if (saved.state !== 'complete') {
@@ -739,7 +747,7 @@
     if (index < 0) next[managedSection].push(item.name); else next[managedSection].splice(index, 1);
     var source = activePlaylistUrl;
     groupSettingsSaving = true; LGI18n.text($('manager-status'), 'جارٍ الحفظ…'); renderManagedGroups();
-    catalogStore.saveHiddenGroups(source, next).then(function (result) {
+    catalogStore.saveHiddenGroups(source, next, activeNs).then(function (result) {
       groupSettingsSaving = false;
       if (unloading) return;
       if (result.state === 'complete' && source === activePlaylistUrl) {
@@ -945,6 +953,16 @@
       };
     } catch (_) { finish(); }
   }
+  // Ratings are keyed by provider stream id, scoped 'ns|id' (no prefix for the
+  // original provider). Deleting a provider drops its ratings so a later
+  // provider reusing the namespace never inherits them.
+  function forgetRatings(ns) {
+    var gone = []; ratingItems.forEach(function (_, key) { var at = key.indexOf('|'); if ((at < 0 ? '' : key.slice(0, at)) === ns) gone.push(key); });
+    gone.forEach(function (key) { setRatingItem(key, {}); ratingItems.delete(key); ratingWrites.delete(key); });
+    imdbKnown = 0; tmdbKnown = 0; ratingItems.forEach(function (item) { if (item.i) imdbKnown += 1; if (item.t !== undefined) tmdbKnown += 1; });
+    if (!ratingDb || !gone.length) return;
+    try { var store = ratingDb.transaction('items', 'readwrite').objectStore('items'); gone.forEach(function (key) { store.delete(key); }); } catch (_) {}
+  }
   function ratingDay() { var now = new Date(); return now.getFullYear() + '-' + (now.getMonth() + 1) + '-' + now.getDate(); }
   function omdbAllowed(limit) { if (ratings.day !== ratingDay()) { ratings.day = ratingDay(); ratings.omdb = 0; saveRatingMeta(); } return !!omdbKey && showsImdb() && ratings.omdb < (limit || OMDB_DAILY); }
   function noteOmdbUse() { omdbAllowed(); ratings.omdb += 1; saveRatingMeta(); }
@@ -954,7 +972,7 @@
   function tmdbWanted() { return !!tmdbKey && showsTmdb(); }
   function entryTitle(entry) { return entry.originalName !== undefined ? entry.originalName : entry.name; }
   function appLanguage() { return document.documentElement.lang === 'en' ? 'en' : 'ar'; }
-  function ratingKey(index) { return entryKeys && entryKeys.length === sources.length && index >= 0 && index < entryKeys.length ? String(entryKeys[index]) : null; }
+  function ratingKey(index) { return entryKeys && entryKeys.length === sources.length && index >= 0 && index < entryKeys.length ? (activeNs ? activeNs + '|' : '') + String(entryKeys[index]) : null; }
   function storedRating(index) { var key = ratingKey(index); return key ? ratingItems.get(key) || null : null; }
   function rememberRating(index, provider, imdb, tmdb) {
     var key = ratingKey(index); if (!key) return;
@@ -1327,13 +1345,17 @@
   // episode per series, on this TV only; at most 400 episodes.
   var SERIES_PROGRESS_KEY = 'lg-stream-series-progress-v1'; var SERIES_PROGRESS_LIMIT = 400;
   var seriesProgress = { last: {}, items: {} }; var progressSavedAt = 0; var pendingResume = null;
-  try {
-    var storedProgress = JSON.parse(localStorage.getItem(SERIES_PROGRESS_KEY) || 'null');
-    if (storedProgress && typeof storedProgress === 'object') seriesProgress = { last: storedProgress.last && typeof storedProgress.last === 'object' ? storedProgress.last : {}, items: storedProgress.items && typeof storedProgress.items === 'object' ? storedProgress.items : {} };
-  } catch (_) {}
+  function loadSeriesProgress() {
+    seriesProgress = { last: {}, items: {} };
+    try {
+      var storedProgress = JSON.parse(localStorage.getItem(localKey(SERIES_PROGRESS_KEY)) || 'null');
+      if (storedProgress && typeof storedProgress === 'object') seriesProgress = { last: storedProgress.last && typeof storedProgress.last === 'object' ? storedProgress.last : {}, items: storedProgress.items && typeof storedProgress.items === 'object' ? storedProgress.items : {} };
+    } catch (_) {}
+  }
+  loadSeriesProgress();
   function saveSeriesProgress(force) {
     var now = Date.now(); if (!force && now - progressSavedAt < 10000) return;
-    progressSavedAt = now; try { localStorage.setItem(SERIES_PROGRESS_KEY, JSON.stringify(seriesProgress)); } catch (_) {}
+    progressSavedAt = now; try { localStorage.setItem(localKey(SERIES_PROGRESS_KEY), JSON.stringify(seriesProgress)); } catch (_) {}
   }
   function episodeKey(index) { return entryKeys && entryKeys.length === sources.length && index !== null && index >= 0 ? String(entryKeys[index]) : ''; }
   function episodeProgressOf(index) { var key = episodeKey(index); return key && Object.prototype.hasOwnProperty.call(seriesProgress.items, key) ? seriesProgress.items[key] : null; }
@@ -1406,9 +1428,13 @@
   // keys only (a movie's provider id, a series' name), never links. ----
   var MY_LIST_KEY = 'lg-stream-my-list-v1'; var MY_LIST_LIMIT = 500; var CONTINUE_LIMIT = 20; var ENTRY_KEY_SPACE = 4294967296;
   var myList = [];
-  try { var storedList = JSON.parse(localStorage.getItem(MY_LIST_KEY) || 'null'); if (storedList && Array.isArray(storedList.items)) myList = storedList.items.filter(function (item) { return item && typeof item.k === 'string' && (item.t === 'm' || item.t === 's'); }).slice(0, MY_LIST_LIMIT); } catch (_) {}
+  function loadMyList() {
+    myList = [];
+    try { var storedList = JSON.parse(localStorage.getItem(localKey(MY_LIST_KEY)) || 'null'); if (storedList && Array.isArray(storedList.items)) myList = storedList.items.filter(function (item) { return item && typeof item.k === 'string' && (item.t === 'm' || item.t === 's'); }).slice(0, MY_LIST_LIMIT); } catch (_) {}
+  }
+  loadMyList();
   var myListPanel = $('mylist-panel'); var myListReturn = false; var myListFocus = null;
-  function saveMyList() { try { localStorage.setItem(MY_LIST_KEY, JSON.stringify({ items: myList })); } catch (_) {} }
+  function saveMyList() { try { localStorage.setItem(localKey(MY_LIST_KEY), JSON.stringify({ items: myList })); } catch (_) {} }
   function listKey(index) {
     var entry = sources[index]; if (!entry) return '';
     var section = entrySection(index);
@@ -1767,7 +1793,11 @@
   // of that series, so later episodes skip exactly (or automatically). ----
   var INTRO_KEY = 'lg-stream-intros-v1'; var INTRO_FIXED = 90; var INTRO_WINDOW = 300; var INTRO_SHOW_MS = 5000; var INTRO_LIMIT = 300;
   var intros = {};
-  try { var storedIntros = JSON.parse(localStorage.getItem(INTRO_KEY) || 'null'); if (storedIntros && typeof storedIntros === 'object') intros = storedIntros; } catch (_) {}
+  function loadIntros() {
+    intros = {};
+    try { var storedIntros = JSON.parse(localStorage.getItem(localKey(INTRO_KEY)) || 'null'); if (storedIntros && typeof storedIntros === 'object') intros = storedIntros; } catch (_) {}
+  }
+  loadIntros();
   var introState = { index: null, shown: false, target: null, skipFrom: null, timer: null };
   function introOf(index) { var name = sources[index] && sources[index].group; var value = name && Object.prototype.hasOwnProperty.call(intros, name) ? intros[name] : null; return Array.isArray(value) && value.length === 2 ? value : null; }
   function hideIntroSkip() { if (introState) { clearTimeout(introState.timer); introState.timer = null; } $('intro-skip').hidden = true; }
@@ -1807,7 +1837,7 @@
     var start = introState.index === index && introState.skipFrom !== null && introState.skipFrom < end ? introState.skipFrom : Math.max(0, end - INTRO_FIXED);
     var name = sources[index].group; delete intros[name]; intros[name] = [Math.round(start), end];
     var names = Object.keys(intros); if (names.length > INTRO_LIMIT) names.slice(0, names.length - INTRO_LIMIT).forEach(function (old) { delete intros[old]; });
-    try { localStorage.setItem(INTRO_KEY, JSON.stringify(intros)); } catch (_) {}
+    try { localStorage.setItem(localKey(INTRO_KEY), JSON.stringify(intros)); } catch (_) {}
     var button = $('intro-mark'); button.textContent = tr('حُفظت نهاية المقدمة (', 'Intro end saved (') + timeLabel(end) + ')';
     clearTimeout(markIntroEnd.timer); markIntroEnd.timer = setTimeout(function () { LGI18n.text(button, 'نهاية المقدمة هنا'); }, 3000);
   }
@@ -2567,18 +2597,74 @@
     return true;
   }
 
+  // The source shown on the card: the one the owner picked in the provider
+  // tabs, else the active one, else the first.
   function currentSource() {
-    return sourceList.find(function (item) { return item.id === activeSourceId; }) || sourceList[0] || null;
+    return sourceList.find(function (item) { return item.id === shownSourceId; }) || sourceList.find(function (item) { return item.id === activeSourceId; }) || sourceList[0] || null;
   }
-  function sourceRecord() { return { key: 'sources', list: sourceList.map(function (item) { return { id: item.id, name: item.name, url: item.url, addedAt: item.addedAt }; }), activeId: activeSourceId }; }
+  function activeSource() { return sourceList.find(function (item) { return item.id === activeSourceId; }) || null; }
+  function sourceRecord(list, activeId) { return { key: 'sources', list: (list || sourceList).map(function (item) { return { id: item.id, ns: nsOf(item), name: item.name, url: item.url, addedAt: item.addedAt }; }), activeId: activeId === undefined ? activeSourceId : activeId }; }
+  // Stored lists from before multi-provider support have no namespace: their
+  // single provider owns the original keys ('').
+  function readSourceList(record) {
+    var legacyTaken = record.list.some(function (item) { return item && item.ns === ''; });
+    return record.list.filter(function (item) { return item && typeof item.id === 'string' && typeof item.url === 'string'; }).slice(0, PROVIDER_LIMIT).map(function (item) {
+      var ns = typeof item.ns === 'string' && /^[a-z0-9]{0,24}$/.test(item.ns) ? item.ns : legacyTaken ? item.id.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) || 'p' + Date.now().toString(36) : '';
+      if (ns === '') legacyTaken = true;
+      return { id: item.id, ns: ns, name: typeof item.name === 'string' && item.name.trim() ? item.name : DEFAULT_SOURCE_NAME, url: item.url, addedAt: Number(item.addedAt) || 0 };
+    });
+  }
+  // Point the per-provider state at another provider. Called with nothing of
+  // the previous provider loaded; its pending local saves are flushed first.
+  function useProvider(source, records) {
+    var ns = nsOf(source);
+    if (ns !== activeNs) {
+      // A deleted provider's records are not written back.
+      clearTimeout(viewTimer); if (sourceList.some(function (item) { return nsOf(item) === activeNs; })) saveSeriesProgress(true);
+      activeNs = ns; loadSeriesProgress(); loadMyList(); loadIntros(); detailsCache.clear();
+      seriesCatalog = null; seriesCatalogTried = '';
+    }
+    if (records) catalogMeta = { customization: records.customization || null, knownKeys: records['known-keys'] || null, newKeys: records['new-keys'] || null, seriesCatalog: records['series-catalog'] || null };
+  }
+  // Release the loaded catalogue and every piece of work that belongs to it:
+  // playback, the playlist job, automatic update, series list, details and
+  // rating requests. Returns false while a local save cannot be cancelled.
+  function cancelProviderWork() {
+    cancelSeriesCatalog(); cancelDetailsRequest(); stopAllPrefetch();
+    ratingFillGeneration += 1; clearTimeout(ratingFillTimer); if (ratingFillRequest) { var request = ratingFillRequest; ratingFillRequest = null; request.abort(); }
+  }
+  function releaseActiveCatalog() {
+    if (sources.length && activeCatalogRevision) saveViewState(detailsIndex !== null);
+    sourceGeneration += 1; if (!cancelPlaylist()) return false; stop();
+    clearTimeout(viewTimer); cancelProviderWork();
+    automaticReleasedView = null; automaticRestoreMessage = ''; clearTimeout(autoUpdateTimer);
+    catalogViewRevision += 1; favoritesRevision += 1; sources = []; clearCatalogMeta(); activePlaylistUrl = null; activeCatalogRevision = null; activeCatalogSavedAt = 0; favorites = {}; activeGroup = ''; activeSection = 'tv'; sourceMode = 'manual'; selected = 0; contentWindowStart = 0; channelWindowStart = 0;
+    visibleCacheKey = ''; visibleCache = []; sectionCacheKey = ''; sectionCache = null; groupLabelCacheKey = ''; groupLabelCache = new Map(); searchLiveIndexes = []; lastSearch = null;
+    return true;
+  }
   function saveSources() { return catalogStore.saveMeta([sourceRecord()]); }
   function sourceTimeLabel(time) {
     if (!time) return '';
     var date = new Date(time); var pad = function (value) { return (value < 10 ? '0' : '') + value; };
     return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
   }
+  function renderSourceTabs() {
+    var tabs = $('source-tabs'); var shown = currentSource();
+    tabs.hidden = sourceList.length < 2; tabs.textContent = '';
+    if (tabs.hidden) return;
+    sourceList.forEach(function (item) {
+      var button = document.createElement('button'); button.type = 'button'; button.className = 'source-tab'; button.dataset.sourceId = item.id;
+      button.setAttribute('aria-pressed', String(!!shown && shown.id === item.id));
+      var name = document.createElement('span'); name.dir = 'auto'; LGI18n.provider(name, item.name, DEFAULT_SOURCE_NAME); button.appendChild(name);
+      if (item.id === activeSourceId) { var badge = document.createElement('small'); LGI18n.text(badge, 'نشط'); button.appendChild(badge); }
+      button.disabled = playlistRunning;
+      button.addEventListener('click', function () { shownSourceId = item.id; closeSourceConfirm(); $('rename-row').hidden = true; renderSourceCard(); var again = $('source-tabs').querySelector('[data-source-id="' + item.id + '"]'); if (again) again.focus(); });
+      tabs.appendChild(button);
+    });
+  }
   function renderSourceCard() {
     var source = currentSource();
+    renderSourceTabs();
     $('source-card').hidden = !source;
     if (!source) return;
     var active = source.id === activeSourceId;
@@ -2610,40 +2696,64 @@
   }
   function stopActiveSource() {
     if (playlistRunning) return;
-    sourceGeneration += 1; if (!cancelPlaylist()) return; stop();
-    automaticReleasedView = null; automaticRestoreMessage = ''; clearTimeout(autoUpdateTimer);
-    catalogViewRevision += 1; favoritesRevision += 1; sources = []; clearCatalogMeta(); activePlaylistUrl = null; activeCatalogRevision = null; activeCatalogSavedAt = 0; favorites = {}; activeGroup = ''; activeSection = 'tv'; sourceMode = 'manual'; selected = 0; contentWindowStart = 0; channelWindowStart = 0;
+    if (!releaseActiveCatalog()) return;
     activeSourceId = null; renderPrimary(); renderGroups(); renderChannels(); renderSourceCard(); playlistControls(false);
     saveSources().then(function (result) { LGI18n.text($('playlist-status'), result.state === 'complete' ? 'أُوقف المصدر. قائمته محفوظة ويمكن تفعيله في أي وقت.' : 'أُوقف المصدر لهذه الجلسة؛ تعذر حفظ الحالة.'); });
     $('toggle-source').focus();
   }
+  // Switching is on/off: the current provider is released completely before
+  // the next one is read from this TV (or downloaded when it has no saved
+  // list). Two catalogues are never held at once. The choice is saved once
+  // the new catalogue is applied.
   function activateSource(source) {
     if (playlistRunning || !source) return;
-    activeSourceId = source.id; saveSources(); renderSourceCard();
-    var generation = ++sourceGeneration;
-    LGI18n.text($('playlist-status'), 'جارٍ تفعيل المصدر…');
-    catalogStore.load().then(function (saved) {
+    if (activePlaylistUrl || sources.length || activeSourceId) {
+      if (!releaseActiveCatalog()) return;
+      renderPrimary(); renderGroups(); renderChannels();
+    }
+    activeSourceId = source.id; shownSourceId = source.id; renderSourceCard();
+    var generation = ++sourceGeneration; var ns = nsOf(source);
+    LGI18n.text($('playlist-status'), 'جارٍ تفعيل المصدر…'); LGI18n.text($('status'), 'جارٍ تفعيل المصدر…');
+    Promise.all([catalogStore.load(ns), catalogStore.loadMeta(PROVIDER_META_KEYS, ns)]).then(function (loaded) {
       if (generation !== sourceGeneration || unloading) return;
+      var saved = loaded[0];
+      useProvider(source, loaded[1].records || {});
       if (saved.state === 'complete' && saved.source === source.url) {
         applyCatalog(saved.entries, saved.source, saved.revision, saved.savedAt, true, saved.hiddenGroups, saved.liveTransport);
-        LGI18n.text($('playlist-status'), 'المصدر نشط.'); renderSourceCard(); $('refresh-saved').focus(); scheduleAutoUpdate();
-      } else loadPlaylist(source.url, false);
+        saveSources(); playlistControls(false);
+        LGI18n.text($('playlist-status'), 'المصدر نشط.'); renderSourceCard(); if (!setup.hidden) $('refresh-saved').focus(); scheduleAutoUpdate();
+      } else { playlistControls(false); loadPlaylist(source.url, false); }
     });
   }
+  // Deleting removes one provider: its list, customization and local records.
+  // The other providers stay as they are.
   function deleteSource() {
-    if (playlistRunning) return;
-    sourceGeneration += 1; if (!cancelPlaylist()) return; stop(); $('clear-sources').disabled = true; LGI18n.text($('playlist-status'), 'جارٍ حذف المصدر…');
-    catalogStore.clear().then(function (result) {
+    var source = currentSource(); if (playlistRunning || !source) return;
+    var wasActive = source.id === activeSourceId; var ns = nsOf(source);
+    if (wasActive) { if (!releaseActiveCatalog()) return; } else { sourceGeneration += 1; if (!cancelPlaylist()) return; }
+    $('clear-sources').disabled = true; LGI18n.text($('playlist-status'), 'جارٍ حذف المصدر…');
+    var generation = sourceGeneration;
+    catalogStore.clearProvider(ns).then(function (result) {
       $('clear-sources').disabled = false;
-      if (result.state !== 'complete') { LGI18n.text($('playlist-status'), 'تعذر حذف المصدر. لم نغيّر شيئًا.'); return; }
-      try { localStorage.removeItem(VIEW_KEY); } catch (_) {}
-      automaticReleasedView = null; automaticRestoreMessage = '';
-      setHiddenGroups(null); sourceList = []; activeSourceId = null; catalogMeta = { customization: null, knownKeys: null, newKeys: null };
-      catalogViewRevision += 1; favoritesRevision += 1; sources = []; clearCatalogMeta(); activePlaylistUrl = null; activeCatalogRevision = null; activeCatalogSavedAt = 0; clearTimeout(autoUpdateTimer); favorites = {}; activeGroup = ''; activeSection = 'tv'; sourceMode = 'manual'; selected = 0; contentWindowStart = 0; channelWindowStart = 0; renderPrimary(); renderGroups(); renderChannels();
+      if (result.state !== 'complete') { LGI18n.text($('playlist-status'), 'تعذر حذف المصدر. لم نغيّر شيئًا.'); if (wasActive) activeSourceId = null; renderSourceCard(); return; }
+      [VIEW_KEY, MY_LIST_KEY, SERIES_PROGRESS_KEY, INTRO_KEY].forEach(function (base) { try { localStorage.removeItem(localKey(base, ns)); } catch (_) {} });
+      forgetRatings(ns);
+      sourceList = sourceList.filter(function (item) { return item.id !== source.id; });
+      if (shownSourceId === source.id) shownSourceId = null;
+      if (wasActive) {
+        activeSourceId = null;
+        if (activeNs === ns) { myList = []; seriesProgress = { last: {}, items: {} }; intros = {}; }
+        setHiddenGroups(null); catalogMeta = { customization: null, knownKeys: null, newKeys: null, seriesCatalog: null };
+        renderPrimary(); renderGroups(); renderChannels();
+        $('manage-groups-button').disabled = true;
+      }
+      saveSources();
       $('playlist-url').value = ''; inputs.forEach(function (input) { input.value = ''; });
-      $('manage-groups-button').disabled = true;
-      renderSourceCard(); showAddSource(true); LGI18n.text($('playlist-status'), 'حُذف المصدر وقائمته وتخصيصاته من التلفزيون.'); $('form-error').textContent = '';
-      $('add-source-panel').querySelector('[data-add-mode="' + addMode + '"]').focus();
+      renderSourceCard(); $('form-error').textContent = '';
+      LGI18n.text($('playlist-status'), sourceList.length ? 'حُذف المصدر وقائمته وتخصيصاته. بقية المصادر لم تتغير.' : 'حُذف المصدر وقائمته وتخصيصاته من التلفزيون.');
+      if (generation !== sourceGeneration) return;
+      if (!sourceList.length) { showAddSource(true); $('add-source-panel').querySelector('[data-add-mode="' + addMode + '"]').focus(); }
+      else (currentSource().id === activeSourceId ? $('refresh-saved') : $('toggle-source')).focus();
     });
   }
   function renderLiveTransport() {
@@ -2661,7 +2771,7 @@
     transportSaving = true;
     LGI18n.text($('transport-status'), 'جارٍ حفظ طريقة البث…');
     playlistControls(false);
-    catalogStore.saveLiveTransport(source, next).then(function (result) {
+    catalogStore.saveLiveTransport(source, next, activeNs).then(function (result) {
       transportSaving = false;
       if (unloading) return;
       if (generation !== sourceGeneration || source !== activePlaylistUrl) {
@@ -2768,18 +2878,20 @@
           for (var count = 0; count < 400 && index < entries.length; count += 1, index += 1) { keys[index] = api.entryKey(entries[index].url); entries[index].k = keys[index]; }
         }
         if (index < entries.length) { setTimeout(step, 0); return; }
-        var previous = catalogMeta.knownKeys && sameAccount(catalogMeta.knownKeys.source, url) && catalogMeta.knownKeys.keys && catalogMeta.knownKeys.keys.length ? catalogMeta.knownKeys.keys : null;
+        var existing = sourceList.find(function (item) { return item.url === url; });
+        var id = 's' + Date.now().toString(36);
+        // The original keys ('') are reused when no saved provider owns them.
+        var source = existing || { id: id, ns: sourceList.some(function (item) { return nsOf(item) === ''; }) ? id : '', name: sourceList.length ? 'مصدر ' + (sourceList.length + 1) : DEFAULT_SOURCE_NAME, url: url, addedAt: Date.now() };
+        // New-item flags compare with this provider's own previous keys only.
+        var previous = nsOf(source) === activeNs && catalogMeta.knownKeys && sameAccount(catalogMeta.knownKeys.source, url) && catalogMeta.knownKeys.keys && catalogMeta.knownKeys.keys.length ? catalogMeta.knownKeys.keys : null;
         var compared = api.newItemFlags(keys, previous);
         var freshKeys = [];
         if (compared.count) for (var at = 0; at < keys.length; at += 1) if (compared.flags[at]) freshKeys.push(keys[at]);
         var known = { key: 'known-keys', source: url, keys: api.sortedKeys(keys) };
         var fresh = { key: 'new-keys', source: url, keys: api.sortedKeys(freshKeys), at: Date.now() };
-        var existing = sourceList.find(function (item) { return item.url === url; });
-        // One source for now: a new source replaces the current one.
-        var source = existing || { id: 's' + Date.now().toString(36), name: DEFAULT_SOURCE_NAME, url: url, addedAt: Date.now() };
-        var list = [source];
-        var record = { key: 'sources', list: list.map(function (item) { return { id: item.id, name: item.name, url: item.url, addedAt: item.addedAt }; }), activeId: source.id };
-        resolve({ keys: keys, compared: !!previous, known: known, fresh: fresh, source: source, list: list, meta: [known, fresh, record] });
+        var list = existing ? sourceList.slice() : sourceList.concat([source]);
+        var record = sourceRecord(list, source.id);
+        resolve({ keys: keys, compared: !!previous, known: known, fresh: fresh, source: source, isNew: !existing, list: list, meta: [known, fresh, record] });
       }
       step();
     });
@@ -2830,7 +2942,7 @@
         prepared = ready;
         if (!ready || revision !== playlistRevision) return { state: 'cancelled' };
         if (!automatic) setPlaylistProgress(0.85);
-        return catalogStore.save(url, result.entries, { meta: ready.meta, onProgress: function (done, total) { if (!automatic && revision === playlistRevision) setPlaylistProgress(0.85 + 0.15 * done / total); } });
+        return catalogStore.save(url, result.entries, { ns: nsOf(ready.source), meta: ready.meta, onProgress: function (done, total) { if (!automatic && revision === playlistRevision) setPlaylistProgress(0.85 + 0.15 * done / total); } });
       }).then(function (saved) {
         if (revision !== playlistRevision) return;
         if (saved.state !== 'complete') {
@@ -2842,9 +2954,16 @@
           } else { LGI18n.text($('playlist-status'), saveFailure); if (!document.hidden) playlistFocus(); scheduleAutoUpdate(); }
           return;
         }
+        // Another provider's records are read before its catalogue is applied.
+        var target = prepared.source;
+        var metaReady = nsOf(target) === activeNs ? Promise.resolve(null) : prepared.isNew ? Promise.resolve({ records: {} }) : catalogStore.loadMeta(PROVIDER_META_KEYS, nsOf(target));
+        metaReady.then(function (meta) {
+        if (revision !== playlistRevision) return;
+        if (nsOf(target) !== activeNs) { cancelProviderWork(); visibleCacheKey = ''; visibleCache = []; sectionCacheKey = ''; sectionCache = null; groupLabelCacheKey = ''; groupLabelCache = new Map(); searchLiveIndexes = []; lastSearch = null; }
         automaticReleasedView = null;
         automaticRestoreMessage = '';
-        sourceList = prepared.list; activeSourceId = prepared.source.id; catalogMeta.knownKeys = prepared.known; catalogMeta.newKeys = prepared.fresh;
+        useProvider(target, meta && meta.records);
+        sourceList = prepared.list; activeSourceId = target.id; shownSourceId = target.id; catalogMeta.knownKeys = prepared.known; catalogMeta.newKeys = prepared.fresh;
         stop(); applyCatalog(result.entries, url, saved.revision, saved.savedAt, false, saved.hiddenGroups, saved.liveTransport, prepared.keys); if (runtimeView) restoreRuntimeView(runtimeView, automatic && !document.hidden);
         var totals = catalogTotals;
         var summary = (automatic ? 'تم تحديث القائمة تلقائيًا: ' : 'تم حفظ ') + sources.length + ' عنصرًا — بث ' + totals.tv + ' · أفلام ' + totals.movies + ' · مسلسلات ' + totals.series;
@@ -2856,14 +2975,21 @@
         playlistControls(false); autoNextAttemptAt = 0;
         if (!automatic) { if (document.hidden) { setup.hidden = true; $('playlist-url').value = ''; inputs.forEach(function (input) { input.value = ''; }); } else closeSetup(); }
         scheduleAutoUpdate();
+        });
       });
     });
+  }
+  // A new link becomes another provider, up to PROVIDER_LIMIT.
+  function providerRoom(url) {
+    if (sourceList.some(function (item) { return item.url === url; }) || sourceList.length < PROVIDER_LIMIT) return true;
+    LGI18n.text($('form-error'), 'يمكن حفظ ' + PROVIDER_LIMIT + ' مصادر كحد أقصى. احذف مصدرًا قبل إضافة مصدر جديد.');
+    return false;
   }
   $('load-playlist').addEventListener('click', function () {
     var url = api.validateSource($('playlist-url').value);
     if (!url) { LGI18n.text($('playlist-status'), 'أدخل رابط M3U كاملًا يبدأ بـ HTTP أو HTTPS.'); $('playlist-url').focus(); return; }
     $('form-error').textContent = '';
-    loadPlaylist(url, false);
+    if (providerRoom(url)) loadPlaylist(url, false);
   });
   $('refresh-saved').addEventListener('click', function () { if (activePlaylistUrl) loadPlaylist(activePlaylistUrl, false); });
   $('cancel-playlist').addEventListener('click', function () { if (cancelPlaylist()) scheduleAutoUpdate(); playlistFocus(); });
@@ -2877,7 +3003,7 @@
     var source = currentSource(); if (playlistRunning || !source) return;
     if (source.id !== activeSourceId) { activateSource(source); return; }
     sourceConfirmReturn = $('toggle-source');
-    askSource('هذا هو المصدر الوحيد: إيقافه يُخفي كل القنوات حتى تعيد تفعيله. قائمته وتخصيصاتك تبقى محفوظة. هل تريد الإيقاف؟', stopActiveSource);
+    askSource(sourceList.length > 1 ? 'إيقاف هذا المصدر يُخفي قنواته حتى تفعّله أو تفعّل مصدرًا آخر. قائمته وتخصيصاتك تبقى محفوظة. هل تريد الإيقاف؟' : 'هذا هو المصدر الوحيد: إيقافه يُخفي كل القنوات حتى تعيد تفعيله. قائمته وتخصيصاتك تبقى محفوظة. هل تريد الإيقاف؟', stopActiveSource);
   });
   $('source-confirm-yes').addEventListener('click', function () { var action = sourceConfirmAction; closeSourceConfirm(); if (action) action(); });
   $('source-confirm-no').addEventListener('click', function () { closeSourceConfirm(sourceConfirmReturn); });
@@ -2904,7 +3030,7 @@
   $('load-xtream').addEventListener('click', function () {
     var url = api.xtreamPlaylistUrl($('xtream-server').value, $('xtream-username').value, $('xtream-password').value);
     if (!url) { LGI18n.text($('form-error'), 'أكمل السيرفر واسم المستخدم وكلمة المرور. مثال السيرفر: http://server:8080'); ($('xtream-server').value.trim() ? $('xtream-username') : $('xtream-server')).focus(); return; }
-    $('form-error').textContent = ''; loadPlaylist(url, false);
+    $('form-error').textContent = ''; if (providerRoom(url)) loadPlaylist(url, false);
   });
   $('channel-search').addEventListener('input', function () { clearTimeout(searchTimer); searchTimer = setTimeout(renderSearch, 180); });
   $('manage-groups-button').addEventListener('click', openGroupManager);
@@ -3455,7 +3581,7 @@
     if (!session || !session.dirty || session.source !== activePlaylistUrl) return;
     var source = activePlaylistUrl;
     saveCustomization('حُفظت التغييرات.');
-    if (session.groupsDirty) catalogStore.saveHiddenGroups(source, hiddenGroupsCopy()).then(function (result) {
+    if (session.groupsDirty) catalogStore.saveHiddenGroups(source, hiddenGroupsCopy(), activeNs).then(function (result) {
       if (source === activePlaylistUrl && result.state !== 'complete') showOrganizeStatus('تغيّر العرض لهذه الجلسة؛ تعذر حفظ إخفاء المجموعات.');
     });
   }
@@ -3475,10 +3601,10 @@
   $('edit-discard').addEventListener('click', function () { finishEditing(false); });
   $('edit-continue').addEventListener('click', closeEditConfirm);
   function saveCustomization(message) {
-    var source = activePlaylistUrl;
+    var source = activePlaylistUrl; var ns = activeNs;
     var record = { key: 'customization', source: source, groupOrder: custom.groupOrder, channelOrder: custom.channelOrder, hidden: custom.hidden.slice(), names: Object.assign({}, custom.names) };
     catalogMeta.customization = record;
-    customSaving = customSaving.then(function () { return catalogStore.saveMeta([record]); }).then(function (result) {
+    customSaving = customSaving.then(function () { return catalogStore.saveMeta([record], null, ns); }).then(function (result) {
       if (source !== activePlaylistUrl) return;
       showOrganizeStatus(result.state === 'complete' ? message : 'تغيّر العرض لهذه الجلسة؛ تعذر حفظ التخصيص.');
     });
@@ -3625,7 +3751,7 @@
     var source = activePlaylistUrl;
     custom = emptyCustomization(); applyItemCustomization(); setHiddenGroups(null); rebuildOrder(); catalogViewRevision += 1;
     catalogMeta.customization = null;
-    Promise.all([catalogStore.saveMeta([], ['customization']), catalogStore.saveHiddenGroups(source, { tv: [], movies: [], series: [] })]).then(function (results) {
+    Promise.all([catalogStore.saveMeta([], ['customization'], activeNs), catalogStore.saveHiddenGroups(source, { tv: [], movies: [], series: [] }, activeNs)]).then(function (results) {
       if (source !== activePlaylistUrl) return;
       LGI18n.text($('manager-status'), results.every(function (result) { return result.state === 'complete'; }) ? 'أُعيد الضبط: ظهر كل شيء بترتيب المزود وأسمائه.' : 'أُعيد الضبط لهذه الجلسة؛ تعذر حفظه.');
     });
@@ -4057,19 +4183,29 @@
   });
   var restoreGeneration = sourceGeneration;
   renderPrimary(); renderGroups(); renderChannels(); $('start-button').focus();
-  Promise.all([catalogStore.load(), catalogStore.loadMeta(['sources', 'customization', 'known-keys', 'new-keys', 'series-catalog'])]).then(function (loaded) {
+  catalogStore.loadMeta(['sources']).then(function (first) {
+    var stored = (first.records || {}).sources;
+    var list = stored && Array.isArray(stored.list) ? readSourceList(stored) : null;
+    var startSource = list ? list.find(function (item) { return item.id === stored.activeId; }) || null : null;
+    var ns = nsOf(startSource);
+    // Every provider stopped: nothing is read into memory.
+    if (list && !startSource) return [{ state: 'stopped' }, { records: {} }, stored, list, null];
+    return Promise.all([catalogStore.load(ns), catalogStore.loadMeta(PROVIDER_META_KEYS, ns)]).then(function (loaded) { return [loaded[0], loaded[1], stored, list, startSource]; });
+  }).then(function (loaded) {
     var saved = loaded[0]; var records = loaded[1].records || {};
-    catalogMeta = { customization: records.customization, knownKeys: records['known-keys'], newKeys: records['new-keys'], seriesCatalog: records['series-catalog'] };
-    if (records.sources && Array.isArray(records.sources.list)) {
-      sourceList = records.sources.list.filter(function (item) { return item && typeof item.id === 'string' && typeof item.url === 'string'; }).map(function (item) { return { id: item.id, name: typeof item.name === 'string' && item.name.trim() ? item.name : DEFAULT_SOURCE_NAME, url: item.url, addedAt: item.addedAt || 0 }; });
-      activeSourceId = sourceList.some(function (item) { return item.id === records.sources.activeId; }) ? records.sources.activeId : null;
+    if (loaded[4]) useProvider(loaded[4], records);
+    else catalogMeta = { customization: records.customization, knownKeys: records['known-keys'], newKeys: records['new-keys'], seriesCatalog: records['series-catalog'] };
+    if (loaded[3]) {
+      sourceList = loaded[3];
+      activeSourceId = loaded[4] ? loaded[4].id : null;
     } else if (saved.state === 'complete') {
       // Catalogues saved before 0.9 become the named main source.
-      sourceList = [{ id: 's1', name: DEFAULT_SOURCE_NAME, url: saved.source, addedAt: saved.savedAt || 0 }]; activeSourceId = 's1'; saveSources();
+      sourceList = [{ id: 's1', ns: '', name: DEFAULT_SOURCE_NAME, url: saved.source, addedAt: saved.savedAt || 0 }]; activeSourceId = 's1'; saveSources();
     }
     sourcesLoaded = true;
     if (restoreGeneration !== sourceGeneration || unloading) return;
     var activeSource = currentSource();
+    if (saved.state === 'stopped') { renderSourceCard(); LGI18n.text($('status'), 'المصدر متوقف — فعّله من «مصادر البث»'); return; }
     if (saved.state === 'complete' && !(activeSource && activeSource.id === activeSourceId && activeSource.url === saved.source)) { renderSourceCard(); LGI18n.text($('status'), 'المصدر متوقف — فعّله من «مصادر البث»'); return; }
     if (saved.state === 'complete') {
       applyCatalog(saved.entries, saved.source, saved.revision, saved.savedAt, true, saved.hiddenGroups, saved.liveTransport);
@@ -4077,7 +4213,7 @@
       // refresh can tell which ones are new.
       if (!(catalogMeta.knownKeys && sameAccount(catalogMeta.knownKeys.source, saved.source)) && entryKeys) {
         catalogMeta.knownKeys = { key: 'known-keys', source: saved.source, keys: api.sortedKeys(entryKeys) };
-        catalogStore.saveMeta([catalogMeta.knownKeys]);
+        catalogStore.saveMeta([catalogMeta.knownKeys], null, activeNs);
       }
       if (!document.hidden && !extraDialog() && setup.hidden && searchPanel.hidden && speedPanel.hidden && diagnostics.hidden) { if (pendingViewState && pendingViewState.detailsOpen && sources[selected] && entryVisible(selected)) { if (entrySection(selected) === 'series') openSeries(selected); else openDetails(selected); } else focusSelected(); }
       scheduleAutoUpdate();
