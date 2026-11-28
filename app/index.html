@@ -130,6 +130,7 @@
   <section id="setup-panel" class="modal" role="dialog" aria-modal="true" aria-labelledby="setup-title" hidden>
     <form id="source-form" class="setup-card" autocomplete="off" tabindex="-1">
       <h2 id="setup-title">مصادر البث</h2>
+      <div id="source-tabs" class="source-tabs" role="group" aria-label="المصادر المحفوظة" hidden></div>
       <div id="source-card" class="source-card" hidden>
         <div class="source-head"><strong id="source-name" dir="auto"></strong><span id="source-badge" class="source-badge"></span></div>
         <p id="source-counts" class="source-counts"></p>
@@ -143,7 +144,7 @@
       <p id="playlist-status" class="playlist-status" role="status" aria-live="polite"></p>
       <button id="add-source" type="button" aria-expanded="false">إضافة مصدر</button>
       <div id="add-source-panel" class="add-source-panel" hidden>
-        <p class="small-note">مصدر واحد في هذه المرحلة: إضافة مصدر جديد تستبدل الحالي بعد نجاح تحميله.</p>
+        <p class="small-note">يمكن حفظ حتى ثلاثة مصادر، ويعمل مصدر واحد في كل مرة. المصدر الجديد يصبح النشط بعد نجاح تحميله، وتبقى المصادر الأخرى بقوائمها وتخصيصاتها.</p>
         <div class="form-actions add-modes"><button type="button" data-add-mode="link" aria-pressed="true">رابط M3U</button><button type="button" data-add-mode="xtream" aria-pressed="false">اسم مستخدم وكلمة مرور</button><button type="button" data-add-mode="direct" aria-pressed="false">روابط مباشرة</button></div>
         <div id="add-link" data-add-section="link">
           <label for="playlist-url">رابط القائمة</label><input id="playlist-url" name="playlist-url" type="url" inputmode="url" dir="ltr" spellcheck="false" autocomplete="off" maxlength="4096" placeholder="https://…/get.php?…&type=m3u_plus">

@@ -1,0 +1,174 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+// Several saved providers, one active at a time, each with its own favorites,
+// hidden groups and records. Synthetic catalogues and media only.
+async function main() {
+  const root = path.resolve(__dirname, '..');
+  const preview = spawn(process.execPath, ['scripts/preview.cjs'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+  let browser;
+  try {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Preview did not start')), 5000);
+      preview.once('error', error => { clearTimeout(timeout); reject(error); });
+      preview.once('exit', () => { clearTimeout(timeout); reject(new Error('Preview exited before startup')); });
+      preview.stdout.once('data', () => { clearTimeout(timeout); resolve(); });
+    });
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+    page.setDefaultTimeout(5000);
+    const errors = []; let unexpectedRequests = 0;
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', route => {
+      if (new URL(route.request().url()).origin === 'http://127.0.0.1:4173' && route.request().resourceType() !== 'media') return route.continue();
+      unexpectedRequests++;
+      return route.abort();
+    });
+    await page.addInitScript(() => {
+      const proto = HTMLMediaElement.prototype;
+      proto.load = function () {};
+      proto.play = function () { queueMicrotask(() => { if (this.isConnected) this.dispatchEvent(new Event('playing')); }); return Promise.resolve(); };
+      proto.pause = function () {};
+      window.__playlistRequests = 0;
+      // Each provider has its own channels; the same stream ids on purpose.
+      window.fetch = async url => {
+        window.__playlistRequests++;
+        const tag = /provider-(\w)\./.exec(String(url))[1].toUpperCase();
+        const lines = ['#EXTM3U'];
+        for (let i = 0; i < 6; i++) {
+          lines.push(`#EXTINF:-1 group-title="${tag} ${i < 3 ? 'One' : 'Two'}",${tag}x${i}`);
+          lines.push(`https://provider-${tag.toLowerCase()}.example.test/live/u/p/${100 + i}.m3u8`);
+        }
+        return new Response(lines.join('\n'));
+      };
+    });
+    await page.goto('http://127.0.0.1:4173');
+    await page.locator('#launch-splash').waitFor({ state: 'detached' });
+
+    const names = () => page.locator('#channels .channel-label').allTextContents();
+    const favoriteOf = index => page.locator(`#channels [data-favorite-index="${index}"]`).getAttribute('aria-pressed');
+    async function addLink(letter) {
+      await page.locator('#setup-button').click();
+      await page.evaluate(() => { if (document.getElementById('add-source-panel').hidden) document.getElementById('add-source').click(); document.querySelector('[data-add-mode="link"]').click(); });
+      await page.locator('#playlist-url').fill(`https://provider-${letter}.example.test/get.php?username=u&password=p&type=m3u_plus`);
+      await page.locator('#load-playlist').click();
+    }
+    async function openTab(name) {
+      await page.locator('#setup-button').click();
+      await page.locator('#source-tabs .source-tab', { hasText: name }).click();
+    }
+    const stored = () => page.evaluate(async () => {
+      const store = window.LGCatalogStore.createStore(); const meta = (await store.loadMeta(['sources'])).records.sources;
+      const result = { activeId: meta.activeId, list: meta.list.map(item => ({ id: item.id, ns: item.ns, name: item.name })) };
+      result.counts = []; for (const item of meta.list) { const saved = await store.load(item.ns); result.counts.push(saved.state === 'complete' ? saved.entries.length : saved.state); }
+      return result;
+    });
+
+    // Provider A, with a favorite.
+    await addLink('a');
+    await page.waitForFunction(() => document.getElementById('setup-panel').hidden);
+    assert.equal((await names())[0].trim(), 'Ax0');
+    await page.locator('#channels [data-favorite-index="1"]').click();
+    assert.equal(await favoriteOf(1), 'true');
+    await page.waitForTimeout(200);
+
+    // Provider B is added beside A and becomes the active one.
+    await addLink('b');
+    await page.waitForFunction(() => document.getElementById('setup-panel').hidden);
+    assert.equal((await names())[0].trim(), 'Bx0', 'The new provider is active');
+    assert.equal(await favoriteOf(1), 'false', "A's favorite does not leak into B");
+    await page.locator('#channels [data-favorite-index="0"]').click();
+    await page.waitForTimeout(200);
+    let saved = await stored();
+    assert.deepEqual(saved.counts, [6, 6], 'Both catalogues are kept');
+    assert.equal(saved.list[0].ns, '', 'The first provider keeps the original keys');
+    assert.notEqual(saved.list[1].ns, '');
+    assert.equal(saved.activeId, saved.list[1].id);
+
+    // Tabs show both; the active one is marked. Switching back to A restores A's own view.
+    await page.locator('#setup-button').click();
+    assert.equal(await page.locator('#source-tabs .source-tab').count(), 2);
+    assert.match(await page.locator('#source-tabs .source-tab[aria-pressed="true"]').innerText(), /نشط/);
+    await page.locator('#close-setup').click();
+    const requestsBefore = await page.evaluate(() => window.__playlistRequests);
+    await openTab('المصدر الرئيسي');
+    assert.equal(await page.locator('#toggle-source').innerText(), 'تفعيل');
+    assert.equal(await page.locator('#refresh-saved').isVisible(), false, 'An inactive provider cannot be refreshed');
+    await page.locator('#toggle-source').click();
+    await page.waitForFunction(() => document.querySelector('#channels .channel-label') && document.querySelector('#channels .channel-label').textContent.trim() === 'Ax0');
+    assert.equal(await page.evaluate(() => window.__playlistRequests), requestsBefore, 'Activation reads the saved list; nothing is downloaded');
+    await page.locator('#close-setup').click();
+    assert.equal(await favoriteOf(1), 'true', "A's favorite is back");
+    assert.equal(await favoriteOf(0), 'false', "B's favorite stays with B");
+    assert.equal(await page.locator('#channels .channel-button').count(), 6, 'Only one catalogue is loaded');
+
+    // Back to B: its own favorite.
+    await openTab('مصدر 2');
+    await page.locator('#toggle-source').click();
+    await page.waitForFunction(() => { const label = document.querySelector('#channels .channel-label'); return !!label && label.textContent.trim() === 'Bx0'; });
+    await page.locator('#close-setup').click();
+    assert.equal(await favoriteOf(0), 'true');
+    assert.equal(await favoriteOf(1), 'false');
+    assert.equal(await page.locator('video').count(), 0, 'Switching leaves no playback running');
+
+    // After a restart B is still the active provider with its favorite.
+    await page.waitForTimeout(200);
+    await page.reload();
+    await page.locator('#launch-splash').waitFor({ state: 'detached' });
+    await page.locator('#channels .channel-label').first().waitFor();
+    assert.equal((await names())[0].trim(), 'Bx0');
+    assert.equal(await favoriteOf(0), 'true');
+
+    // At most three providers.
+    await addLink('c');
+    await page.waitForFunction(() => document.getElementById('setup-panel').hidden);
+    assert.equal((await names())[0].trim(), 'Cx0');
+    await addLink('d');
+    await page.waitForFunction(() => /3 مصادر كحد أقصى/.test(document.getElementById('form-error').textContent));
+    saved = await stored();
+    assert.equal(saved.list.length, 3, 'A fourth provider is refused');
+    await page.locator('#close-setup').click();
+
+    // Deleting the active provider leaves the other two untouched.
+    await page.locator('#setup-button').click();
+    await page.locator('#clear-sources').click(); await page.locator('#source-confirm-yes').click();
+    await page.waitForFunction(() => /بقية المصادر لم تتغير/.test(document.getElementById('playlist-status').textContent));
+    saved = await stored();
+    assert.equal(saved.list.length, 2); assert.deepEqual(saved.counts, [6, 6]); assert.equal(saved.activeId, null);
+    assert.equal(await page.locator('#channels .channel-button').count(), 0, 'No provider is active after deleting the active one');
+    // Deleting an inactive provider keeps the other one.
+    await page.locator('#source-tabs .source-tab', { hasText: 'مصدر 2' }).click();
+    await page.locator('#clear-sources').click(); await page.locator('#source-confirm-yes').click();
+    await page.waitForFunction(() => document.getElementById('source-tabs').hidden);
+    saved = await stored();
+    assert.deepEqual(saved.list.map(item => item.ns), ['']); assert.deepEqual(saved.counts, [6]);
+    await page.locator('#toggle-source').click();
+    await page.waitForFunction(() => document.querySelector('#channels .channel-label') && document.querySelector('#channels .channel-label').textContent.trim() === 'Ax0');
+    await page.locator('#close-setup').click();
+    assert.equal(await favoriteOf(1), 'true', "A's records survived deleting the others");
+    const keys = await page.evaluate(() => Object.keys(localStorage).filter(key => key.includes('@')));
+    assert.deepEqual(keys, [], 'Deleted providers leave no local records');
+
+    // Upgrade from 0.10.x: a sources list without namespaces keeps the original keys.
+    await page.evaluate(() => window.LGCatalogStore.createStore().saveMeta([{ key: 'sources', list: [{ id: 's1', name: 'Old', url: 'https://provider-a.example.test/get.php?username=u&password=p&type=m3u_plus', addedAt: 1 }], activeId: 's1' }]));
+    await page.reload();
+    await page.locator('#launch-splash').waitFor({ state: 'detached' });
+    await page.locator('#channels .channel-label').first().waitFor();
+    assert.equal((await names())[0].trim(), 'Ax0', 'The 0.10.x provider opens with its saved list');
+    assert.equal(await favoriteOf(1), 'true', 'and its records');
+    await page.locator('#setup-button').click();
+    assert.equal(await page.locator('#source-name').innerText(), 'Old');
+    await page.locator('#close-setup').click();
+
+    assert.deepEqual(errors, []);
+    assert.equal(unexpectedRequests, 0);
+    console.log('Multi-provider: upgrade from 0.10.x, add beside, tabs, on/off switching from saved lists, separate favorites, restart, limit of three, delete active and inactive passed. Synthetic only.');
+  } finally {
+    if (browser) await browser.close();
+    preview.kill();
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
