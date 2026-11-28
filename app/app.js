@@ -596,6 +596,7 @@
   }
   function releaseCatalogForAutomaticUpdate(view) {
     automaticReleasedView = view;
+    lastSearch = null; searchLiveIndexes = [];
     catalogViewRevision += 1; favoritesRevision += 1; sources = []; clearCatalogMeta(); favorites = {}; activeGroup = ''; activeSection = 'tv'; selected = 0; contentWindowStart = 0; channelWindowStart = 0;
     visibleCacheKey = ''; visibleCache = []; sectionCacheKey = ''; sectionCache = null;
     renderPrimary(); renderGroups(); renderChannels();
@@ -2707,7 +2708,7 @@
   // list). Two catalogues are never held at once. The choice is saved once
   // the new catalogue is applied.
   function activateSource(source) {
-    if (playlistRunning || sourceBusy || !source) return;
+    if (playlistRunning || sourceBusy || !sourcesLoaded || !source) return;
     if (activePlaylistUrl || sources.length || activeSourceId) {
       if (!releaseActiveCatalog()) return;
       renderPrimary(); renderGroups(); renderChannels();
@@ -2731,19 +2732,20 @@
   // Deleting removes one provider: its list, customization and local records.
   // The other providers stay as they are.
   function deleteSource() {
-    var source = currentSource(); if (playlistRunning || sourceBusy || !source) return;
+    var source = currentSource(); if (playlistRunning || sourceBusy || !sourcesLoaded || !source) return;
     var wasActive = source.id === activeSourceId; var ns = nsOf(source);
     if (wasActive) { if (!releaseActiveCatalog()) return; } else { sourceGeneration += 1; if (!cancelPlaylist()) return; }
     LGI18n.text($('playlist-status'), 'جارٍ حذف المصدر…');
     if (wasActive) { activeSourceId = null; activeProviderId = null; }
     sourceBusy = true; playlistControls(false);
     var generation = sourceGeneration;
-    catalogStore.clearProvider(ns).then(function (result) {
+    var remaining = sourceList.filter(function (item) { return item.id !== source.id; });
+    catalogStore.clearProvider(ns, sourceRecord(remaining, wasActive ? null : activeSourceId)).then(function (result) {
       sourceBusy = false; playlistControls(false);
       if (result.state !== 'complete') { LGI18n.text($('playlist-status'), 'تعذر حذف المصدر. لم نغيّر شيئًا.'); renderSourceCard(); return; }
       [VIEW_KEY, MY_LIST_KEY, SERIES_PROGRESS_KEY, INTRO_KEY].forEach(function (base) { try { localStorage.removeItem(localKey(base, ns)); } catch (_) {} });
       forgetRatings(ns);
-      sourceList = sourceList.filter(function (item) { return item.id !== source.id; });
+      sourceList = remaining;
       if (shownSourceId === source.id) shownSourceId = null;
       if (wasActive) {
         if (activeNs === ns) { myList = []; seriesProgress = { last: {}, items: {} }; intros = {}; }
@@ -2752,7 +2754,6 @@
         renderPrimary(); renderGroups(); renderChannels();
         $('manage-groups-button').disabled = true;
       }
-      saveSources();
       $('playlist-url').value = ''; inputs.forEach(function (input) { input.value = ''; });
       renderSourceCard(); $('form-error').textContent = '';
       LGI18n.text($('playlist-status'), sourceList.length ? 'حُذف المصدر وقائمته وتخصيصاته. بقية المصادر لم تتغير.' : 'حُذف المصدر وقائمته وتخصيصاته من التلفزيون.');
@@ -2989,6 +2990,7 @@
   }
   // A new link becomes another provider, up to PROVIDER_LIMIT.
   function providerRoom(url) {
+    if (!sourcesLoaded) { LGI18n.text($('form-error'), 'جارٍ قراءة المصادر المحفوظة… حاول بعد لحظة.'); return false; }
     if (sourceList.some(function (item) { return item.url === url; }) || sourceList.length < PROVIDER_LIMIT) return true;
     LGI18n.text($('form-error'), 'يمكن حفظ ' + PROVIDER_LIMIT + ' مصادر كحد أقصى. احذف مصدرًا قبل إضافة مصدر جديد.');
     return false;
@@ -4201,8 +4203,6 @@
     return Promise.all([catalogStore.load(ns), catalogStore.loadMeta(PROVIDER_META_KEYS, ns)]).then(function (loaded) { return [loaded[0], loaded[1], stored, list, startSource]; });
   }).then(function (loaded) {
     var saved = loaded[0]; var records = loaded[1].records || {};
-    if (loaded[4]) useProvider(loaded[4], records);
-    else catalogMeta = { customization: records.customization, knownKeys: records['known-keys'], newKeys: records['new-keys'], seriesCatalog: records['series-catalog'] };
     if (loaded[3]) {
       sourceList = loaded[3];
       activeSourceId = loaded[4] ? loaded[4].id : null;
@@ -4212,8 +4212,10 @@
     }
     sourcesLoaded = true;
     // Reclaim catalogue chunks left by an interrupted save, once things are quiet.
-    setTimeout(function () { if (!playlistRunning && !unloading) catalogStore.sweep(); }, 30000);
+    (function sweepWhenQuiet() { setTimeout(function () { if (unloading) return; if (playlistRunning || sourceBusy) sweepWhenQuiet(); else catalogStore.sweep(); }, 30000); }());
     if (restoreGeneration !== sourceGeneration || unloading) return;
+    if (loaded[4]) useProvider(loaded[4], records);
+    else catalogMeta = { customization: records.customization, knownKeys: records['known-keys'], newKeys: records['new-keys'], seriesCatalog: records['series-catalog'] };
     var activeSource = currentSource();
     if (saved.state === 'stopped') { renderSourceCard(); LGI18n.text($('status'), 'المصدر متوقف — فعّله من «مصادر البث»'); return; }
     if (saved.state === 'complete' && !(activeSource && activeSource.id === activeSourceId && activeSource.url === saved.source)) { renderSourceCard(); LGI18n.text($('status'), 'المصدر متوقف — فعّله من «مصادر البث»'); return; }

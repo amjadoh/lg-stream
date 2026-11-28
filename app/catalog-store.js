@@ -151,24 +151,32 @@
     // touching the chunks of a save in progress.
     async function sweep() {
       try {
-        var database = await open();
-        var read = database.transaction('meta', 'readonly'); var meta = read.objectStore('meta');
-        var keys = await new Promise(function (resolve, reject) {
-          var found = []; var request = meta.openKeyCursor();
-          request.onsuccess = function () { var cursor = request.result; if (!cursor) { resolve(found); return; } var key = String(cursor.primaryKey); if (key === 'active' || key.indexOf('active@') === 0) found.push(key); cursor.continue(); };
-          request.onerror = function () { reject(request.error); };
-        });
-        var records = await Promise.all(keys.map(function (key) { return requestResult(meta.get(key)); }));
-        await transactionDone(read);
-        var keep = []; records.forEach(function (record, index) { if (record && record.revision) keep.push(chunkPrefix(keys[index] === 'active' ? '' : keys[index].slice(7)) + record.revision + ':'); });
-        var write = database.transaction('chunks', 'readwrite'); var chunks = write.objectStore('chunks');
-        var request = chunks.openKeyCursor();
-        request.onsuccess = function () {
-          var cursor = request.result; if (!cursor) return; var key = String(cursor.primaryKey);
-          if (!(writingRevision && key.indexOf(writingKeyPrefix) === 0) && !keep.some(function (prefix) { return key.indexOf(prefix) === 0; })) chunks.delete(cursor.primaryKey);
-          cursor.continue();
+        var started = await begin(['meta', 'chunks'], 'readwrite'); var transaction = started.transaction;
+        var done = transactionDone(transaction); done.catch(function () {});
+        var meta = transaction.objectStore('meta'); var chunks = transaction.objectStore('chunks');
+        var metaKeys = meta.openKeyCursor(); var found = [];
+        metaKeys.onsuccess = function () {
+          var cursor = metaKeys.result;
+          if (cursor) { var key = String(cursor.primaryKey); if (key === 'active' || key.indexOf('active@') === 0) found.push(key); cursor.continue(); return; }
+          var keep = []; var pending = found.length;
+          var sweepChunks = function () {
+            var chunkKeys = chunks.openKeyCursor();
+            chunkKeys.onsuccess = function () {
+              var chunk = chunkKeys.result; if (!chunk) return; var name = String(chunk.primaryKey);
+              if (!(writingRevision && name.indexOf(writingKeyPrefix) === 0) && !keep.some(function (prefix) { return name.indexOf(prefix) === 0; })) chunks.delete(chunk.primaryKey);
+              chunk.continue();
+            };
+          };
+          if (!pending) { sweepChunks(); return; }
+          found.forEach(function (key) {
+            var request = meta.get(key);
+            request.onsuccess = function () {
+              var record = request.result; if (record && record.revision) keep.push(chunkPrefix(key === 'active' ? '' : key.slice(7)) + record.revision + ':');
+              if (--pending === 0) sweepChunks();
+            };
+          });
         };
-        await transactionDone(write); return { state: 'complete' };
+        await done; return { state: 'complete' };
       } catch (_) { return { state: 'error' }; }
     }
     async function saveCatalogue(source, entries, saveOptions) {
@@ -288,7 +296,7 @@
     }
     // Delete one provider: its catalogue and every record in its namespace.
     // Other providers and the sources list are untouched.
-    async function clearProvider(ns) {
+    async function clearProvider(ns, sourcesRecord) {
       ns = ns || ''; if (!validNamespace(ns)) return { state: 'error' };
       if (activeWrite) cancel();
       try {
@@ -302,6 +310,7 @@
           cursor.continue();
         };
         deleteChunks(transaction.objectStore('chunks'), ns);
+        if (sourcesRecord) meta.put(sourcesRecord);
         await transactionDone(transaction); return { state: 'complete' };
       } catch (_) { return { state: 'error' }; }
     }
