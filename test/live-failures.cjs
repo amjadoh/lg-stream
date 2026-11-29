@@ -54,6 +54,8 @@ async function main() {
         const mode = window.__nextPlayMode; window.__nextPlayMode = null;
         if (mode === 'reject') return Promise.reject(new Error('synthetic rejection'));
         if (mode === 'timeout') return Promise.resolve();
+        if (mode === 'refuse2') window.__nextPlayMode = 'refuse';
+        if (mode === 'refuse' || mode === 'refuse2') { queueMicrotask(() => { if (this.isConnected) this.dispatchEvent(new Event('error')); }); return Promise.resolve(); }
         queueMicrotask(() => {
           if (!this.isConnected || state(this).paused) return;
           this.dispatchEvent(new Event('playing'));
@@ -376,11 +378,27 @@ async function main() {
     await page.evaluate(() => document.querySelector('video').dispatchEvent(new Event('error')));
     const afterError = await page.evaluate(() => window.__mediaStarts);
     await page.waitForTimeout(160);
-    assert.equal(await page.evaluate(() => window.__mediaStarts), afterError, 'HLS failure never starts an automatic fallback');
+    assert.equal(await page.evaluate(() => window.__mediaStarts), afterError, 'A failure after the picture moved does not switch to the original link');
+    // A refused HLS start (no picture yet) tries the channel's original link once, at once.
+    await page.locator('#channels [data-index="1"]').click();
+    await current(1);
+    const beforeRefusal = await page.evaluate(() => window.__mediaStarts);
+    await page.evaluate(() => { window.__nextPlayMode = 'refuse'; });
+    await page.locator('#channels [data-index="0"]').click();
+    await current(0);
+    assert.equal(await page.locator('video').evaluate(video => video.src), 'https://provider.example.test/user/pass/42', 'The refused HLS start falls back to the original link');
+    assert.equal(await page.evaluate(() => window.__mediaStarts), beforeRefusal + 2, 'One HLS attempt, then one original-link attempt');
+    // The next selection uses HLS again; a refused original link takes the bounded reconnect, not another fallback.
+    await page.locator('#channels [data-index="1"]').click();
+    await current(1);
+    assert.equal(await page.locator('video').evaluate(video => video.src), 'https://provider.example.test/live/user/pass/43.m3u8');
+    await page.evaluate(() => { window.__nextPlayMode = 'refuse2'; });
+    await page.locator('#channels [data-index="0"]').click();
+    await page.waitForFunction(() => /\(1\/3\)/.test(document.getElementById('status').textContent));
 
     assert.deepEqual(errors, []);
     assert.equal(unexpectedRequests, 0);
-    console.log('Live failures: errors/end/rejection/timeout, burst/bounds, actual playing anchor, mixed favorites, held OK, retry, search-to-VOD and VOD isolation passed. Synthetic only.');
+    console.log('Live failures: errors/end/rejection/timeout, burst/bounds, actual playing anchor, mixed favorites, held OK, retry, refused-HLS fallback to the original link, search-to-VOD and VOD isolation passed. Synthetic only.');
   } finally {
     if (browser) await browser.close();
     if (preview.exitCode === null) { const closed = once(preview, 'exit'); preview.kill(); await closed; }

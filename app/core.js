@@ -33,7 +33,10 @@
     if (!playlist || !validateSource(source)) return source;
     try {
       var stream = new URL(source);
-      if (stream.origin !== playlist.origin || stream.username || stream.password || stream.search || stream.hash) return source;
+      // The stream server may differ from the list server (measured on a second
+      // provider). The HLS path stays on the stream's own server, and only when
+      // its path carries this account's own name and password.
+      if (stream.username || stream.password || stream.search || stream.hash) return source;
       var shortPath = stream.pathname.match(/^\/([^/]+)\/([^/]+)\/(\d+)$/);
       var livePath = stream.pathname.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)\.ts$/);
       var parts = shortPath || livePath;
