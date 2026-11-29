@@ -48,12 +48,20 @@ async function main() {
       Object.defineProperty(proto, 'duration', { configurable: true, get() { return 3600; } });
       Object.defineProperty(proto, 'seekable', { configurable: true, get() { return { length: 1, start() { return 0; }, end() { return 3600; } }; } });
       proto.load = function () {};
+      HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) { this.__frame = () => { this.__frame = null; callback(performance.now(), {}); }; return 1; };
+      HTMLVideoElement.prototype.cancelVideoFrameCallback = function () { this.__frame = null; };
       proto.play = function () {
         window.__mediaStarts++;
         state(this).paused = false;
         const mode = window.__nextPlayMode; window.__nextPlayMode = null;
         if (mode === 'reject') return Promise.reject(new Error('synthetic rejection'));
         if (mode === 'timeout') return Promise.resolve();
+        if (mode === 'refuse-late') { originalTimeout(() => { if (this.isConnected) this.dispatchEvent(new Event('error')); }, 40); return Promise.resolve(); }
+        if (mode === 'frame-then-refuse') {
+          // A frame is shown, then the error comes before any time update.
+          const video = this; queueMicrotask(() => { if (video.__frame) video.__frame(); originalTimeout(() => { if (video.isConnected) video.dispatchEvent(new Event('error')); }, 20); });
+          return Promise.resolve();
+        }
         if (mode === 'refuse2') window.__nextPlayMode = 'refuse';
         if (mode === 'refuse' || mode === 'refuse2') { queueMicrotask(() => { if (this.isConnected) this.dispatchEvent(new Event('error')); }); return Promise.resolve(); }
         queueMicrotask(() => {
@@ -395,10 +403,35 @@ async function main() {
     await page.evaluate(() => { window.__nextPlayMode = 'refuse2'; });
     await page.locator('#channels [data-index="0"]').click();
     await page.waitForFunction(() => /\(1\/3\)/.test(document.getElementById('status').textContent));
+    // A picture that was shown is not a refused start: no switch to the original link.
+    await page.locator('#channels [data-index="1"]').click();
+    await current(1);
+    const beforeFrame = await page.evaluate(() => window.__mediaStarts);
+    await page.evaluate(() => { window.__nextPlayMode = 'frame-then-refuse'; });
+    await page.locator('#channels [data-index="0"]').click();
+    await page.waitForFunction(() => /\(1\/3\)/.test(document.getElementById('status').textContent));
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => window.__mediaStarts), beforeFrame + 1, 'A start that showed a frame does not fall back');
+    // An arrow pressed while the HLS start is being refused wins over the fallback.
+    await page.locator('#channels [data-index="1"]').click();
+    await current(1);
+    await page.locator('#display-fullscreen').click();
+    const raced = await page.evaluate(async () => {
+      const starts = window.__mediaStarts; window.__nextPlayMode = 'refuse-late';
+      const press = key => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      press('ArrowUp');
+      while (!(document.querySelector('video') && /42\.m3u8$/.test(document.querySelector('video').src))) await new Promise(r => setTimeout(r, 0));
+      press('ArrowDown');
+      const end = performance.now() + 2000;
+      while (performance.now() < end && !(document.body.dataset.state === 'playing' && document.getElementById('channel-title').textContent === 'عنصر 1')) await new Promise(r => setTimeout(r, 10));
+      await new Promise(r => setTimeout(r, 200));
+      return { title: document.getElementById('channel-title').textContent, src: document.querySelector('video') && document.querySelector('video').src, starts: window.__mediaStarts - starts };
+    });
+    assert.deepEqual(raced, { title: 'عنصر 1', src: 'https://provider.example.test/live/user/pass/43.m3u8', starts: 2 }, 'The pending arrow press plays; the refused channel is not restarted');
 
     assert.deepEqual(errors, []);
     assert.equal(unexpectedRequests, 0);
-    console.log('Live failures: errors/end/rejection/timeout, burst/bounds, actual playing anchor, mixed favorites, held OK, retry, refused-HLS fallback to the original link, search-to-VOD and VOD isolation passed. Synthetic only.');
+    console.log('Live failures: errors/end/rejection/timeout, burst/bounds, actual playing anchor, mixed favorites, held OK, retry, refused-HLS fallback to the original link (not after a frame, never over a newer arrow press), search-to-VOD and VOD isolation passed. Synthetic only.');
   } finally {
     if (browser) await browser.close();
     if (preview.exitCode === null) { const closed = once(preview, 'exit'); preview.kill(); await closed; }

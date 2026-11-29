@@ -2285,19 +2285,21 @@
   // HLS path within 0.8 s and kept refusing for up to 25 s, while the original
   // link plays (measured on the owner's TV). A refused HLS start therefore
   // tries the channel's original link once, at once; still one source at a time.
-  var playingHls = false;
+  // Any channel request, stop or cancel moves the revision on, so a pending
+  // fallback never overrides a newer arrow press, even back to the same channel.
+  var playingHls = false; var channelRevision = 0;
   function fallBackToDirect(state) {
-    if (state.state !== 'error' || !playingHls || state.progressMs != null || playingIndex === null || entrySection(playingIndex) !== 'tv' || document.hidden || unloading) return false;
-    var index = playingIndex; playingHls = false;
+    if (state.state !== 'error' || !playingHls || state.progressMs != null || state.firstFrameMs != null || switchPending || playingIndex === null || entrySection(playingIndex) !== 'tv' || document.hidden || unloading) return false;
+    var index = playingIndex; var revision = channelRevision; playingHls = false;
     logInterruption('direct', 0, state.errorCode);
     setTimeout(function () {
-      if (playingIndex !== index || !retryablePlayback() || document.hidden || unloading) return;
+      if (revision !== channelRevision || switchPending || playingIndex !== index || !retryablePlayback() || document.hidden || unloading) return;
       scheduler.immediate({ index: index, requestedAt: performance.now(), retry: true, auto: true, direct: true });
     }, 0);
     return true;
   }
   function cancelSwitch() {
-    switchPending = false; scheduler.cancel();
+    channelRevision += 1; switchPending = false; scheduler.cancel();
     clearTimeout(hintTimer);
     $('fullscreen-hint').hidden = true;
     $('fullscreen-hint').classList.remove('channel-announcement');
@@ -2318,7 +2320,7 @@
     lastConfirmIndex = index; lastConfirmAt = now; requestChannel(index, false);
   }
   function requestChannel(index, coalesce, retry) {
-    cancelReconnect(true); cancelVodRetry(true);
+    channelRevision += 1; cancelReconnect(true); cancelVodRetry(true);
     var intent = { index: index, requestedAt: performance.now(), retry: !!retry };
     if (watchMode && coalesce && sources[index]) {
       announcementIndex = index; announcementQualityReady = false;

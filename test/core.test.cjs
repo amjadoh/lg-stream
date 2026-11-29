@@ -401,6 +401,7 @@ test('native HLS resolves only matching provider live paths and preserves all ot
   ]) assert.equal(nativeHlsSource(source, playlist), hls);
   for (const source of [
     'https://other.example.test/user/other/42',
+    'https://other.example.test/someone/pass/42',
     'https://user:pass@provider.example.test/user/pass/42',
     'https://provider.example.test/user/pass/42?token=signed',
     'https://provider.example.test/user/pass/42#time',
@@ -429,6 +430,7 @@ test('native HLS resolves only matching provider live paths and preserves all ot
   const encoded = 'https://provider.example.test/u%2Bser/p%26ass/42';
   const encodedList = 'https://provider.example.test/get.php?username=u%2Bser&password=p%26ass';
   assert.equal(nativeHlsSource(encoded, encodedList), 'https://provider.example.test/live/u%2Bser/p%26ass/42.m3u8');
+  assert.equal(nativeHlsSource('https://streams.example.test/u%2Bser/p%26ass/42', encodedList), 'https://streams.example.test/live/u%2Bser/p%26ass/42.m3u8');
 });
 
 test('presentation removes provider quality and scales the same native video rectangle', () => {
