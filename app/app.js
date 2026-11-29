@@ -141,7 +141,7 @@
   // event kind, duration and numeric error code only. Never URLs or names;
   // never persisted; capped at the last 20 events.
   var interruptions = []; var interruptionTrack = { channel: null, stalls: 0, stallMs: 0, failedAt: 0 };
-  var interruptionLabels = { stall: 'انتظار مكتمل', error: 'خطأ المشغّل', 'startup-timeout': 'انتهت مهلة البدء', 'stall-timeout': 'توقف بلا تقدم', reconnect: 'إعادة اتصال تلقائية', recovered: 'عاد البث' };
+  var interruptionLabels = { stall: 'انتظار مكتمل', error: 'خطأ المشغّل', 'startup-timeout': 'انتهت مهلة البدء', 'stall-timeout': 'توقف بلا تقدم', reconnect: 'إعادة اتصال تلقائية', direct: 'تحويل إلى رابط المزود', recovered: 'عاد البث' };
   function logInterruption(kind, ms, code, attempt) {
     var clock = new Date(); var pad = function (value) { return (value < 10 ? '0' : '') + value; };
     interruptions.push({ at: pad(clock.getHours()) + ':' + pad(clock.getMinutes()) + ':' + pad(clock.getSeconds()), channel: playingIndex === null ? 0 : playingIndex + 1, kind: kind, ms: ms || 0, code: code || 0, attempt: attempt || 0 });
@@ -2085,7 +2085,7 @@
           var failedIndex = playingIndex; var failedCode = state.errorCode;
           setTimeout(function () { if (playingIndex === failedIndex && retryablePlayback()) giveUpOnDemand(failedIndex, failedCode); }, 0);
         } else if (watchMode || isOnDemand()) { setWatchMode(false); if (isOnDemand()) renderChannels(); $('retry-button').focus(); }
-        scheduleReconnect(state);
+        if (!fallBackToDirect(state)) scheduleReconnect(state);
       }
       if (!watchMode && setup.hidden && searchPanel.hidden && detailsPanel.hidden && diagnostics.hidden && speedPanel.hidden && $('group-manager').hidden && !extraDialog() && document.activeElement.disabled) focusSelected();
       $('playing-ms').textContent = state.playingMs === null || state.playingMs === undefined ? '—' : state.playingMs + ' ms';
@@ -2273,13 +2273,29 @@
     LGI18n.provider($('channel-title'), title, 'المصدر ' + (index + 1), entrySection(index) === 'tv' ? api.compactChannelName(title, '') : '');
     if (!watchMode && activeSection === 'tv' && !intent.auto) focusChannel(index);
     var playbackSource = sources[index].url;
-    if (liveTransport === 'hls' && sourceMode === 'playlist' && entrySection(index) === 'tv') {
+    if (!intent.direct && liveTransport === 'hls' && sourceMode === 'playlist' && entrySection(index) === 'tv') {
       playbackSource = api.nativeHlsSource(playbackSource, activePlaylistUrl);
     }
+    playingHls = playbackSource !== sources[index].url;
     if (!player.start(playbackSource, index + 1, intent.requestedAt, { watchStall: entrySection(index) === 'tv' })) return;
     if (entrySection(index) === 'movies' || entrySection(index) === 'series') setWatchMode(true);
   }
   var scheduler = api.createSwitchScheduler(playChannel);
+  // Returning to a channel left a few seconds earlier, the provider refused its
+  // HLS path within 0.8 s and kept refusing for up to 25 s, while the original
+  // link plays (measured on the owner's TV). A refused HLS start therefore
+  // tries the channel's original link once, at once; still one source at a time.
+  var playingHls = false;
+  function fallBackToDirect(state) {
+    if (state.state !== 'error' || !playingHls || state.progressMs != null || playingIndex === null || entrySection(playingIndex) !== 'tv' || document.hidden || unloading) return false;
+    var index = playingIndex; playingHls = false;
+    logInterruption('direct', 0, state.errorCode);
+    setTimeout(function () {
+      if (playingIndex !== index || !retryablePlayback() || document.hidden || unloading) return;
+      scheduler.immediate({ index: index, requestedAt: performance.now(), retry: true, auto: true, direct: true });
+    }, 0);
+    return true;
+  }
   function cancelSwitch() {
     switchPending = false; scheduler.cancel();
     clearTimeout(hintTimer);

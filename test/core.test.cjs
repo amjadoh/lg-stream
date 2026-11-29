@@ -393,10 +393,14 @@ test('native HLS resolves only matching provider live paths and preserves all ot
   for (const source of ['https://provider.example.test/user/pass/42', 'https://provider.example.test/live/user/pass/42.ts']) {
     assert.equal(nativeHlsSource(source, playlist), 'https://provider.example.test/live/user/pass/42.m3u8');
   }
+  // A stream server other than the list server keeps its own server.
+  for (const [source, hls] of [
+    ['https://other.example.test/user/pass/42', 'https://other.example.test/live/user/pass/42.m3u8'],
+    ['http://provider.example.test/user/pass/42', 'http://provider.example.test/live/user/pass/42.m3u8'],
+    ['https://provider.example.test:9443/live/user/pass/42.ts', 'https://provider.example.test:9443/live/user/pass/42.m3u8']
+  ]) assert.equal(nativeHlsSource(source, playlist), hls);
   for (const source of [
-    'https://other.example.test/user/pass/42',
-    'http://provider.example.test/user/pass/42',
-    'https://provider.example.test:9443/user/pass/42',
+    'https://other.example.test/user/other/42',
     'https://user:pass@provider.example.test/user/pass/42',
     'https://provider.example.test/user/pass/42?token=signed',
     'https://provider.example.test/user/pass/42#time',
