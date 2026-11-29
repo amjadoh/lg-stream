@@ -241,3 +241,57 @@ test('same account means same path, username and password on any host', () => {
   assert.equal(sameAccount('https://a.test/list.m3u', 'https://a.test/list.m3u'), true);
   assert.equal(sameAccount('', link('a.test')), false);
 });
+
+test('providers keep separate catalogues, records and preferences; the original provider keeps the old keys', async () => {
+  const indexed = fakeIndexedDB({ commitDelay: 1 });
+  const store = createStore({ indexedDB: indexed, batchChunks: 1 });
+  const legacy = 'https://first.invalid/get.php?username=u&password=p';
+  const second = 'https://second.invalid/get.php?username=u&password=p';
+  const many = (tag, count) => Array.from({ length: count }, (_, index) => ({ url: `https://media.invalid/${tag}/${index}.ts`, name: tag + index }));
+  assert.equal((await store.save(legacy, many('A', 1200), { meta: [{ key: 'customization', source: legacy, hidden: [1] }] })).state, 'complete');
+  assert.equal((await store.save(second, many('B', 700), { ns: 'sb2', meta: [{ key: 'customization', source: second, hidden: [2] }] })).state, 'complete');
+  await store.saveHiddenGroups(second, { tv: ['Second'], movies: [], series: [] }, 'sb2');
+  await store.saveLiveTransport(second, 'hls', 'sb2');
+  // Refreshing the original provider cleans only its own old revision.
+  assert.equal((await store.save(legacy, many('A2', 600))).state, 'complete');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const first = await createStore({ indexedDB: indexed }).load();
+  const other = await createStore({ indexedDB: indexed }).load('sb2');
+  assert.equal(first.entries.length, 600); assert.equal(first.entries[0].name, 'A20');
+  assert.equal(other.entries.length, 700); assert.equal(other.entries[0].name, 'B0');
+  assert.deepEqual(other.hiddenGroups.tv, ['Second']); assert.equal(other.liveTransport, 'hls');
+  assert.equal(first.hiddenGroups, null); assert.equal(first.liveTransport, 'original');
+  assert.deepEqual((await store.loadMeta(['customization'])).records.customization.hidden, [1]);
+  assert.deepEqual((await store.loadMeta(['customization'], 'sb2')).records.customization.hidden, [2]);
+  // Deleting the second provider removes only its namespace; the shared sources list stays.
+  await store.saveMeta([{ key: 'sources', list: [], activeId: null }], null, 'sb2');
+  assert.equal((await store.clearProvider('sb2')).state, 'complete');
+  assert.deepEqual(await store.load('sb2'), { state: 'empty' });
+  assert.equal((await store.loadMeta(['customization'], 'sb2')).records.customization, null);
+  assert.equal((await store.load()).entries.length, 600);
+  assert.deepEqual((await store.loadMeta(['customization'])).records.customization.hidden, [1]);
+  assert.ok((await store.loadMeta(['sources'])).records.sources, 'The sources list is global');
+  // Deleting the original provider leaves another provider intact.
+  await store.save(second, many('B', 3), { ns: 'sb2' });
+  assert.equal((await store.clearProvider('')).state, 'complete');
+  assert.deepEqual(await store.load(), { state: 'empty' });
+  assert.equal((await store.load('sb2')).entries.length, 3);
+  assert.equal((await store.save(second, many('B', 1), { ns: 'bad/ns' })).state, 'invalid');
+});
+
+test('an interrupted save leaves no orphan chunks and never touches other providers', async () => {
+  const indexed = fakeIndexedDB({ commitDelay: 1 });
+  const many = (tag, count) => Array.from({ length: count }, (_, index) => ({ url: `https://media.invalid/${tag}/${index}.ts`, name: tag + index }));
+  const base = createStore({ indexedDB: indexed });
+  assert.equal((await base.save('https://a.invalid/list', many('A', 1000))).state, 'complete');
+  assert.equal((await base.save('https://b.invalid/list', many('B', 1000), { ns: 'sb' })).state, 'complete');
+  const chunkKeys = async () => { const keys = []; const db = await new Promise(resolve => { const request = indexed.open(); request.onsuccess = () => resolve(request.result); }); await new Promise(resolve => { const request = db.transaction().objectStore('chunks').openKeyCursor(); request.onsuccess = () => { if (!request.result) { resolve(); return; } keys.push(String(request.result.primaryKey)); request.result.continue(); }; }); return keys; };
+  const before = (await chunkKeys()).length;
+  let batches = 0;
+  const slow = createStore({ indexedDB: indexed, batchChunks: 1, yieldTask: () => { batches += 1; if (batches === 3) slow.cancel(); return Promise.resolve(); } });
+  assert.equal((await slow.save('https://b.invalid/list', many('C', 3000), { ns: 'sb' })).state, 'cancelled');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal((await chunkKeys()).length, before, 'Batches of the cancelled save were swept');
+  assert.equal((await base.load()).entries.length, 1000);
+  assert.equal((await base.load('sb')).entries[0].name, 'B0');
+});

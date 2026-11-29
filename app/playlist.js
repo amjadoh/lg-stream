@@ -4,7 +4,9 @@
   else root.LGPlaylist = api;
 }(typeof window !== 'undefined' ? window : this, function () {
   'use strict';
-  var TIMEOUT_MS = 30000;
+  // Some providers take over 20 s before the first byte of a large list
+  // (measured 23 s); this is the wait without any data, not the total.
+  var TIMEOUT_MS = 60000;
   // Fail the whole import above these limits; never save a clipped catalogue.
   // The accepted 331,681-item catalogue fits well below the item ceiling.
   var MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
@@ -25,11 +27,19 @@
     } catch (_) { return null; }
   }
 
+  function titleComma(line) {
+    var quoted = false;
+    for (var at = 8; at < line.length; at += 1) {
+      if (line.charAt(at) === '"') quoted = !quoted;
+      if (line.charAt(at) === ',' && !quoted) return at;
+    }
+    return -1;
+  }
   function createM3UParser(baseUrl) {
     var entries = [];
     var metadata = null;
     var header = false;
-    var failure = null;
+    var failure = null; var repaired = 0;
     function reject(reason) { failure = reason; entries = []; metadata = null; return false; }
     function push(rawLine) {
       if (failure) return false;
@@ -45,11 +55,10 @@
       if (line.indexOf('#EXTINF') === 0 && line.indexOf('#EXTINF:') !== 0) return reject('invalid-metadata');
       if (line.indexOf('#EXTINF:') === 0) {
         if (metadata) return reject('missing-uri');
-        var comma = -1; var quoted = false;
-        for (var at = 8; at < line.length; at += 1) {
-          if (line.charAt(at) === '"') quoted = !quoted;
-          if (line.charAt(at) === ',' && !quoted) { comma = at; break; }
-        }
+        var comma = titleComma(line);
+        // A provider's stray doubled quote (tvg-logo="…"" group-title=…)
+        // hides the title comma; collapse it once instead of refusing the list.
+        if (comma < 0 && /""(?=\s)/.test(line)) { line = line.replace(/""(?=\s)/g, '"'); comma = titleComma(line); if (comma >= 0) repaired += 1; }
         if (comma < 0 || !/^#EXTINF:\s*-?\d+(?:\.\d+)?(?:\s|,)/.test(line)) return reject('invalid-metadata');
         var attributes = line.slice(0, comma);
         var group = /(?:^|\s)group-title="([^"]*)"/i.exec(attributes);
@@ -87,7 +96,9 @@
       count: function () { return entries.length; },
       result: function () {
         if (!failure && (!header || metadata)) reject(metadata ? 'missing-uri' : 'invalid-format');
-        return { entries: entries, truncated: !!failure, truncatedReason: failure };
+        var result = { entries: entries, truncated: !!failure, truncatedReason: failure };
+        if (repaired && !failure) result.repaired = repaired;
+        return result;
       }
     };
   }
@@ -182,7 +193,7 @@
         }
         pending += decoder.decode(); if (pending) parser.push(pending);
         var parsed = parser.result();
-        finish(entry, parsed.truncated ? invalidResult() : parsed.entries.length ? { state: 'complete', entries: parsed.entries, truncated: false, truncatedReason: null } : { state: 'empty' });
+        finish(entry, parsed.truncated ? invalidResult() : parsed.entries.length ? { state: 'complete', entries: parsed.entries, truncated: false, truncatedReason: null, repaired: parsed.repaired || 0 } : { state: 'empty' });
       } catch (_) { if (!entry.done) finish(entry, { state: 'error' }); }
     }
 

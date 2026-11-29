@@ -175,3 +175,20 @@ test('parsing yields to the event loop and reports progress on long downloads', 
   assert.ok(yields > 0, 'Parsing gives the event loop a turn');
   assert.ok(progress.length > 0 && progress.every(item => item.total === body.byteLength && item.bytes <= item.total));
 });
+
+test('a stray doubled quote in one #EXTINF line is repaired, not a reason to refuse the list', () => {
+  const text = ['#EXTM3U',
+    '#EXTINF:-1 tvg-id="a" tvg-logo="https://img.invalid/a.png"" group-title="Egypt - مصر",Nile Life',
+    'https://media.invalid/live/u/p/1.ts',
+    '#EXTINF:-1 group-title="News",Other, with comma',
+    'https://media.invalid/live/u/p/2.ts'].join('\n');
+  const result = parseM3U(text, 'https://list.invalid/get.php');
+  assert.equal(result.truncated, false);
+  assert.equal(result.repaired, 1);
+  assert.equal(result.entries.length, 2);
+  assert.equal(result.entries[0].name, 'Nile Life');
+  assert.equal(result.entries[0].group, 'Egypt - مصر');
+  assert.equal(result.entries[1].name, 'Other, with comma');
+  // A line still without a title comma is refused as before.
+  assert.equal(parseM3U('#EXTM3U\n#EXTINF:-1 tvg-name="x\nhttps://media.invalid/1.ts', 'https://list.invalid/').truncatedReason, 'invalid-metadata');
+});
