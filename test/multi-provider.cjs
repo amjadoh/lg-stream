@@ -180,6 +180,9 @@ async function main() {
     await page.waitForFunction(() => !Array.from(document.querySelectorAll('#groups .group-button')).some(button => /A Two/.test(button.textContent)));
     assert.equal(await page.locator('#channels .channel-button').count(), 3, "A's channel still plays, so its group stays listed");
     assert.match(await header('المصدر الرئيسي').getAttribute('class'), /\bactive\b/, 'The closed header holds the current group');
+    // Once playback stops, the closed list is released and B's channels return.
+    await page.locator('#stop-button').click();
+    await page.waitForFunction(() => document.querySelectorAll('#channels .channel-button').length === 6);
     await page.waitForTimeout(200);
     await page.reload();
     await page.locator('#launch-splash').waitFor({ state: 'detached' });
@@ -188,8 +191,22 @@ async function main() {
     // Reopening reads the saved list; then closed again for the rest of the scenario.
     await header('المصدر الرئيسي').click();
     await page.locator('#groups .group-button', { hasText: 'A One' }).waitFor();
+    // The English UI translates the list's own rows (not the provider's names).
+    await page.evaluate(() => document.querySelector('[data-language="en"]').click());
+    assert.equal(await page.locator('#groups .group-button', { hasText: "All of this provider's channels" }).count(), 1, 'Interface rows are translated');
+    await page.evaluate(() => document.querySelector('[data-language="ar"]').click());
+    // Another provider's open group and channel come back after a restart.
+    await page.locator('#groups .group-button', { hasText: 'A Two' }).click();
+    await page.locator('#channels .channel-button').nth(1).focus();
+    await page.waitForTimeout(400);
+    await page.reload();
+    await page.locator('#launch-splash').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => { const label = document.querySelector('#channels .channel-label'); return !!label && label.textContent.trim() === 'Ax3'; });
+    assert.match(await page.locator('#groups .group-button.active').innerText(), /A Two/, "A's group is restored");
+    assert.equal((await page.evaluate(() => document.activeElement.textContent)).includes('Ax4'), true, "A's channel is selected again");
     await header('المصدر الرئيسي').click();
     await page.waitForFunction(() => !Array.from(document.querySelectorAll('#groups .group-button')).some(button => /A One/.test(button.textContent)));
+    assert.equal(await page.locator('#channels .channel-button').count(), 6);
     assert.equal(await page.evaluate(() => Object.values(localStorage).some(value => /example\.test/.test(value))), false, 'No link in local storage');
     // The active provider writes its own live list in a quiet moment.
     await page.waitForTimeout(6500);
