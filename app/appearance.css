@@ -133,8 +133,7 @@ body.grid-full .viewing-panel { border: 0; border-radius: 0; }
 
 /* 0.14: blue-key hint lives in the top bar; a small dot beside the movie title while posters fill the screen */
 header .blue-hint { flex: 1; justify-content: center; margin: 0 24px; font-size: 22px; color: var(--muted); white-space: nowrap; overflow: hidden; }
-.blue-mini { display: none; align-items: center; gap: 6px; font-size: 22px; color: var(--muted); white-space: nowrap; }
-body.grid-full .blue-mini:not([hidden]) { display: inline-flex; }
+.blue-mini { display: inline-flex; flex: none; align-items: center; gap: 6px; font-size: 22px; color: var(--muted); white-space: nowrap; }
 /* mixed Arabic/English names keep their own word order */
 .channel-label, .group-button, .provider-tag, #watch-channel-name, .movie-focus, .card-title { unicode-bidi: plaintext; }
 #watch-provider { font-size: 22px; color: var(--text); border-color: var(--accent); }
@@ -151,3 +150,20 @@ body.grid-full .blue-mini:not([hidden]) { display: inline-flex; }
 .group-button.provider-status:focus { color: var(--focus-text); }
 .favorite-button:disabled { opacity: .35; }
 .movie-card .card-tag { position: absolute; z-index: 2; bottom: 10px; left: 10px; padding: 3px 9px; border-radius: 7px; background: rgba(3,7,19,.85); color: #f4ead5; font-size: 20px; font-weight: 700; line-height: 1.3; }
+/* 0.14: nothing under ~22 px at 1080 (read from 3 m); the movie title on top is larger */
+@media (min-width: 1600px) {
+  .movie-focus { font-size: 34px; }
+  .sort-button, .sort-menu button { font-size: 22px; }
+  .movie-card .card-rating { font-size: 20px; }
+  .movie-card .card-tag { font-size: 21px; }
+  .mylist-new, .new-badge { font-size: 20px; }
+  .provider-tag, .footer-note, .watch-quality-row > span, .actual-quality > span, .select-hint { font-size: 22px; }
+  .provider-tag { color: var(--text); }
+}
+/* a drawn chevron: the TV font has no ▾ */
+.has-chevron::after { content: ''; display: inline-block; width: 10px; height: 10px; margin-inline-start: 12px; border-right: 3px solid currentColor; border-bottom: 3px solid currentColor; transform: translateY(-4px) rotate(45deg); }
+/* idle: only usable playback buttons show in the footer */
+footer .transport button:disabled { display: none; }
+/* movie heading (RTL): group name and the blue «خيارات» on the right; sort on the left with the focused title just beside it */
+.movie-heading .movie-focus { text-align: left; margin-inline: 18px 16px; }
+html[dir="ltr"] .movie-heading .movie-focus { text-align: right; }

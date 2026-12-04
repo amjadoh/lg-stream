@@ -34,7 +34,7 @@
           <button id="nav-mylist" type="button"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h12v18l-6-4.5L6 21Z"/></svg><span>قائمتي</span></button>
 
         </nav>
-        <section class="groups-panel"><button id="groups-filter" type="button" aria-haspopup="dialog">المجموعات ▾</button><div id="category-shortcuts" hidden></div><div id="groups" class="group-list"></div></section>
+        <section class="groups-panel"><button id="groups-filter" type="button" aria-haspopup="dialog" class="has-chevron">المجموعات</button><div id="category-shortcuts" hidden></div><div id="groups" class="group-list"></div></section>
         <section class="channels-panel"><div class="channel-heading"><h1>القنوات</h1><p id="channel-count" class="list-count"></p></div>
         <div id="channels" class="channel-list"></div>
         <p id="channel-empty" class="channel-empty">قنواتك تظهر هنا<br><span>أضف مصدرًا للبدء</span></p>
@@ -43,7 +43,7 @@
       <section class="viewing-panel" aria-label="مشغّل البث">
         <div id="video-host" class="video-host"></div>
         <section id="movie-browser" class="movie-browser" aria-label="الأفلام" hidden>
-          <div class="movie-heading"><h2 id="movie-title"></h2><p id="movie-focus" class="movie-focus" data-provider-text="true"></p><span id="blue-mini" class="blue-mini" hidden><i class="blue-dot" aria-hidden="true"></i>خيارات</span><button id="sort-button" class="sort-button" type="button" aria-expanded="false">ترتيب: المزوّد</button></div>
+          <div class="movie-heading"><h2 id="movie-title"></h2><span id="blue-mini" class="blue-mini"><i class="blue-dot" aria-hidden="true"></i>خيارات</span><p id="movie-focus" class="movie-focus" data-provider-text="true"></p><button id="sort-button" class="sort-button" type="button" aria-expanded="false">ترتيب: المزوّد</button></div>
           <div id="sort-menu" class="sort-menu" hidden><button type="button" data-sort="provider">ترتيب المزوّد</button><button type="button" data-sort="newest">الأحدث</button><button type="button" data-sort="year">السنة</button><button type="button" data-sort="rating">التقييم</button><button type="button" data-sort="quality">الجودة</button><button type="button" data-sort="added">تاريخ الإضافة</button><button type="button" data-sort="alpha">أبجدي</button></div>
           <p id="movie-count" class="list-count"></p><div id="movie-grid" class="movie-grid"></div>
         </section>
@@ -51,7 +51,7 @@
         <div id="fullscreen-hint" class="fullscreen-hint" hidden><div class="announcement-heading"><span id="watch-channel-number" class="watch-channel-number" dir="ltr" hidden></span><span id="watch-channel-name" dir="auto">موافق للتحكم · رجوع للخروج</span><span id="watch-provider" class="provider-tag" data-provider-text="true" hidden></span></div><div id="watch-quality-row" class="watch-quality-row" hidden><span>الجودة الفعلية</span><strong id="watch-quality-value" dir="ltr"></strong></div></div>
         <section id="media-controls" class="media-controls" aria-label="التحكم بالمشاهدة" hidden>
           <div id="episode-controls" class="episode-controls" hidden><button id="episode-list" type="button">الحلقات</button><button id="episode-prev" type="button" data-provider-text="true"></button><button id="episode-next" type="button" data-provider-text="true"></button><button id="intro-mark" type="button">نهاية المقدمة هنا</button></div>
-          <div id="seek-controls"><button id="seek-back" type="button">رجوع 30 ثانية</button><div class="timeline"><p id="playback-time" dir="ltr">—</p><input id="seek-position" type="range" min="0" max="0" step="10" aria-label="موضع التشغيل"></div><button id="seek-forward" type="button">تقديم 30 ثانية</button><p id="seek-status" role="status"></p></div>
+          <div id="seek-controls"><button id="seek-back" type="button">تأخير</button><div class="timeline"><p id="playback-time" dir="ltr">—</p><input id="seek-position" type="range" min="0" max="0" step="10" aria-label="موضع التشغيل"></div><button id="seek-forward" type="button">تقديم</button><p id="seek-status" role="status"></p></div>
           <div class="media-actions"><div class="form-actions"><button id="media-toggle" type="button">إيقاف مؤقت</button><button id="media-display" type="button">ملاءمة العرض · ملائم</button><button id="media-close" type="button">إخفاء التحكم</button><button id="media-exit" type="button">الخروج من المشاهدة</button></div>
           <div class="track-options"><button id="audio-language" type="button" aria-haspopup="dialog" aria-controls="track-picker" aria-expanded="false">لغة الصوت</button><button id="subtitle-language" type="button" aria-haspopup="dialog" aria-controls="track-picker" aria-expanded="false">الترجمة</button></div></div>
           <p id="track-status" role="status"></p>
@@ -95,7 +95,7 @@
   </section>
   <section id="appearance-panel" class="modal" role="dialog" aria-modal="true" aria-labelledby="appearance-title" hidden>
     <div class="setup-card settings-card"><h2 id="appearance-title">المظهر</h2><h3>تصميم الواجهة</h3><div class="theme-options"><button data-theme-choice="editorial" type="button">رواق<span>المظهر الأساسي · قائمة رئيسية علوية</span></button><button data-theme-choice="cinema" type="button">سينما<span>قائمة جانبية مختصرة</span></button></div><h3>قائمة المجموعات</h3><div class="appearance-options">
-      <button data-layout="compact" type="button">عنوان المجموعات ▾<span>الافتراضي — الفلتر داخل العنوان</span></button>
+      <button data-layout="compact" type="button">عنوان المجموعات<span>الافتراضي — الفلتر داخل العنوان</span></button>
       <button data-layout="tabs" type="button">تبويبات مباشرة<span>الكل، رياضة، قنوات أفلام، المزيد</span></button>
       <button data-layout="vertical" type="button">اختصارات عمودية<span>التصنيفات فوق المجموعات</span></button>
     </div><h3>التحكم بالمشاهدة</h3><div class="form-actions"><button data-controls="compact" type="button">شريط مختصر</button><button data-controls="comfortable" type="button">أزرار أوسع</button></div><h3>تخطي المقدمة</h3><div class="form-actions"><button data-intro="button" type="button">زر يظهر 5 ثوانٍ</button><button data-intro="auto" type="button">تخطٍّ تلقائي للمقدمات المحفوظة</button></div>

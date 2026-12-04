@@ -1279,6 +1279,18 @@
   function unfoldGrid() { if (document.body.classList.contains('grid-full')) { document.body.classList.remove('grid-full'); $('movie-focus').textContent = ''; } }
   // New quality results re-sort the list only when the remote is outside the
   // grid, so cards never jump under the focus.
+  // While nothing plays, the empty half names the channel under the remote:
+  // text only, nothing is loaded.
+  document.addEventListener('focusin', function (event) {
+    var target = event.target;
+    if (playingIndex !== null || $('empty-state').hidden || !target.classList || !target.classList.contains('channel-button') || !$('channels').contains(target)) return;
+    var index = Number(target.dataset.index); var entry = sources[index]; if (!entry) return;
+    var title = api.channelTitle(entry.name);
+    LGI18n.provider($('empty-title'), title, 'قناة', api.compactChannelName(title, ''));
+    var provider = isGuest(index) ? entry.guestName : ((activeSource() || {}).name || '');
+    var line = [entry.group || '', provider].filter(Boolean).join(' · ');
+    $('empty-description').dataset.providerText = 'true'; $('empty-description').textContent = line + (line ? ' — ' : '') + LGI18n.t('اضغط موافق للمشاهدة');
+  });
   var qualitySortStale = false;
   function flushQualitySort() { if (!qualitySortStale) return; qualitySortStale = false; sortRevision += 1; }
   document.addEventListener('focusin', function (event) {
@@ -2629,6 +2641,7 @@
     $('channels').replaceChildren();
     $('channel-empty').hidden = indexes.length > 0;
     LGI18n.html($('channel-empty'), sources.length ? 'لا توجد قنوات مطابقة<br><span>غيّر المجموعة أو البحث</span>' : 'قنواتك تظهر هنا<br><span>أضف مصدرًا للبدء</span>');
+    $('empty-title').dataset.providerText = 'false'; $('empty-description').dataset.providerText = 'false';
     LGI18n.text($('empty-title'), sources.length ? 'اختر قناة وابدأ المشاهدة' : 'مساحتك للمشاهدة');
     LGI18n.text($('empty-description'), sources.length ? 'تم تحميل ' + Number(nativeCount || sources.length).toLocaleString('en-US') + ' قناة أو فيديو. تنقّل بالأسهم ثم اضغط موافق.' : 'أضف رابط M3U كاملًا أو روابط مباشرة.');
     LGI18n.text($('start-button'), 'إضافة قائمة M3U'); $('start-button').hidden = sources.length > 0;
@@ -3080,8 +3093,9 @@
   $('media-toggle').addEventListener('click', function () { cancelSwitch(); if (retryablePlayback()) requestChannel(playingIndex, false, true); else player.toggle(); });
   $('media-close').addEventListener('click', function () { cancelSeek(); closeTrackPicker(false); $('media-controls').hidden = true; document.body.focus(); });
   $('media-exit').addEventListener('click', exitPlayback);
-  $('seek-back').addEventListener('click', function () { var video = $('video-host').querySelector('video'); if (video) queueSeek((pendingSeek === null ? video.currentTime : pendingSeek) - 30); });
-  $('seek-forward').addEventListener('click', function () { var video = $('video-host').querySelector('video'); if (video) queueSeek((pendingSeek === null ? video.currentTime : pendingSeek) + 30); });
+  // Same step as Left/Right: 1% of the length, at least 10 s.
+  $('seek-back').addEventListener('click', function () { stepSeek(false); });
+  $('seek-forward').addEventListener('click', function () { stepSeek(true); });
   $('seek-position').addEventListener('input', function () { queueSeek(Number(this.value)); });
   ['audio-language', 'subtitle-language'].forEach(function (id) {
     $(id).addEventListener('click', function () { openTrackPicker(id); });
@@ -3914,16 +3928,17 @@
   function renderCategories() {
     var live = activeSection === 'tv';
     var label = categories.find(function (item) { return item[0] === activeCategory; })[1];
-    LGI18n.text($('groups-filter'), live ? (activeCategory === 'all' ? 'المجموعات ▾' : 'المجموعات: ' + label + ' ▾') : 'المجموعات');
+    LGI18n.text($('groups-filter'), live ? (activeCategory === 'all' ? 'المجموعات' : 'المجموعات: ' + label) : 'المجموعات'); $('groups-filter').classList.toggle('has-chevron', !!live);
     $('groups-filter').setAttribute('aria-haspopup', live ? 'dialog' : 'false');
     var shortcuts = $('category-shortcuts'); shortcuts.hidden = !live || appearance.layout === 'compact';
     shortcuts.replaceChildren();
     if (shortcuts.hidden) return;
-    var choices = appearance.layout === 'tabs' ? categories.slice(0, 3).concat([['more', 'المزيد ▾']]) : categories;
+    var choices = appearance.layout === 'tabs' ? categories.slice(0, 3).concat([['more', 'المزيد']]) : categories;
     choices.forEach(function (item) {
       var button = document.createElement('button'); button.type = 'button'; LGI18n.text(button, item[1]); button.dataset.category = item[0];
       var moreActive = item[0] === 'more' && !categories.slice(0, 3).some(function (choice) { return choice[0] === activeCategory; });
-      if (moreActive) LGI18n.text(button, label + ' ▾');
+      if (item[0] === 'more') button.classList.add('has-chevron');
+      if (moreActive) LGI18n.text(button, label);
       button.setAttribute('aria-pressed', String(item[0] === activeCategory || moreActive));
       button.addEventListener('click', function () { if (item[0] === 'more') openCategories(); else selectCategory(item[0]); });
       shortcuts.appendChild(button);
@@ -4379,11 +4394,11 @@
     if (target && target.isConnected && target.offsetParent) target.focus(); else if (selectState && selectState.kind === 'group') focusActiveGroup(); else focusSelected();
   }
   function updateBlueHint() {
-    if (selectState && !watchMode) { LGI18n.text($('blue-hint-text'), 'الزر الأزرق: نقل أو إخفاء المحدد، أو إلغاء'); $('blue-hint').hidden = false; $('blue-mini').hidden = false; return; }
+    if (selectState && !watchMode) { LGI18n.text($('blue-hint-text'), 'الزر الأزرق: نقل أو إخفاء المحدد، أو إلغاء'); $('blue-hint').hidden = false; return; }
     var card = !watchMode && !selectState && !moveState && !!cardMenuTarget(document.activeElement);
     LGI18n.text($('blue-hint-text'), card ? 'الزر الأزرق: خيارات (قائمتي)' : 'الزر الأزرق: خيارات (ترتيب، نقل، إعادة تسمية، إخفاء)');
     var show = card || (!watchMode && !selectState && !moveState && !!holdTarget(document.activeElement));
-    $('blue-hint').hidden = !show; $('blue-mini').hidden = !show;
+    $('blue-hint').hidden = !show;
     if (!show || card) return;
     var seen = false; try { seen = localStorage.getItem(blueTipKey) === '1'; localStorage.setItem(blueTipKey, '1'); } catch (_) { seen = updateBlueHint.shown; }
     if (!seen && !updateBlueHint.shown) showOrganizeStatus('جديد: اضغط الزر الأزرق على أي قناة أو مجموعة لترتيبها أو نقلها أو إخفائها.');
