@@ -1216,7 +1216,12 @@
   // The Magic Remote wheel is pointer input too.
   document.addEventListener('wheel', function () { pointerInput = true; }, true);
   function unfoldGrid() { if (document.body.classList.contains('grid-full')) { document.body.classList.remove('grid-full'); $('movie-focus').textContent = ''; } }
+  // New quality results re-sort the list only when the remote is outside the
+  // grid, so cards never jump under the focus.
+  var qualitySortStale = false;
+  function flushQualitySort() { if (!qualitySortStale) return; qualitySortStale = false; sortRevision += 1; }
   document.addEventListener('focusin', function (event) {
+    if (qualitySortStale && !$('movie-grid').contains(event.target)) flushQualitySort();
     var full = !pointerInput && !watchMode && (activeSection === 'movies' || activeSection === 'series') && $('movie-browser').contains(event.target);
     if (document.body.classList.contains('grid-full') === full) return;
     document.body.classList.toggle('grid-full', full);
@@ -1363,7 +1368,7 @@
   function rememberRating(index, provider, imdb, tmdb, quality) {
     var key = ratingKey(index); if (!key) return;
     var old = ratingItems.get(key) || {}; var item = { i: old.i, p: old.p, t: old.t, d: old.d, q: old.q };
-    if (quality !== undefined && quality !== old.q) { item.q = quality; }
+    if (quality !== undefined && quality !== old.q) { item.q = quality; if (contentSort === 'quality') { qualitySortStale = true; if (!$('movie-grid').contains(document.activeElement)) flushQualitySort(); } }
     if (provider !== undefined) item.p = provider || '';
     if (imdb !== undefined) item.i = imdb || '';
     if (tmdb !== undefined) { item.t = tmdb ? tmdb.rating || '' : ''; item.d = tmdb ? tmdb.id || '' : ''; }
@@ -1562,13 +1567,16 @@
       var index = Number(cards[position].dataset.index); var entry = sources[index]; var item = storedRating(index);
       if (!entry || !ratingKey(index) || entrySection(index) !== 'movies') continue;
       item = item || {};
-      var infoUrl = (item.p === undefined && providerRatingsWanted()) || item.q === undefined ? api.vodInfoUrl(activePlaylistUrl, entry.url) : null;
+      var wantQuality = item.q === undefined && qualityPrefetchEnabled() && qualityToday().count < QUALITY_DAILY;
+      var infoUrl = (item.p === undefined && providerRatingsWanted()) || wantQuality ? api.vodInfoUrl(activePlaylistUrl, entry.url) : null;
       var title = item.i === undefined && omdbAllowed() ? api.omdbTitle(entryTitle(entry)) : '';
       if (item.i === undefined && omdbKey && !title && omdbAllowed()) { rememberRating(index, undefined, ''); continue; }
       var wantTmdb = item.t === undefined && tmdbWanted();
-      if (infoUrl || title || wantTmdb) target = { index: index, infoUrl: infoUrl, title: title, tmdb: wantTmdb };
+      if (infoUrl || title || wantTmdb) target = { index: index, infoUrl: infoUrl, title: title, tmdb: wantTmdb, quality: wantQuality };
     }
     if (!target) return;
+    if (target.infoUrl && qualityRequest) { ratingFillTimer = setTimeout(runRatingFill, 1000); return; }
+    if (target.infoUrl && target.quality) { qualityToday().count += 1; try { localStorage.setItem(QUALITY_META, JSON.stringify(qualityDay)); } catch (_) {} }
     var controller = new AbortController(); ratingFillRequest = controller;
     var timer = setTimeout(function () { controller.abort(); }, 8000); var failed = false; var info = null;
     (target.infoUrl ? fetchJson(target.infoUrl, controller) : Promise.resolve(undefined)).then(function (reply) {
