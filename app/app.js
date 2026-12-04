@@ -193,11 +193,27 @@
   // Lists of closed headers, removed providers and the active one are released.
   function releaseClosedLists() {
     var playingTag = playingIndex !== null && isListed(playingIndex) ? sources[playingIndex].guest : null;
+    liveHeldTag = null;
     liveOrder = liveOrder.filter(function (tag) {
       var keep = !!liveLists[tag] && tag !== activeTag() && !!sourceOfTag(tag) && (isExpanded(tag) || tag === playingTag);
       if (!keep) delete liveLists[tag];
+      else if (!isExpanded(tag)) liveHeldTag = tag;
       return keep;
     });
+  }
+  // A closed list kept only for the channel playing from it is released once
+  // playback moves elsewhere or stops: checked after a switch settles, never
+  // per key press, and only while such a list exists.
+  var liveHeldTag = null; var liveHeldTimer = null;
+  function checkHeldList() {
+    if (liveHeldTag === null) return;
+    clearTimeout(liveHeldTimer);
+    liveHeldTimer = setTimeout(function () {
+      liveHeldTimer = null;
+      if (liveHeldTag === null || (playingIndex !== null && isListed(playingIndex) && sources[playingIndex].guest === liveHeldTag)) return;
+      if (switchPending) { checkHeldList(); return; }
+      refreshGuests();
+    }, 1500);
   }
   function attachGuests() {
     releaseClosedLists();
@@ -230,9 +246,9 @@
     });
   }
   function guestSignature() { var urls = []; for (var index = nativeCount; index < listStart && index < sources.length; index += 1) urls.push(sources[index].url); return urls.join(' ') + '\u0001' + liveAttached; }
-  function guestIdentity(index) { var entry = index !== null && index >= nativeCount ? sources[index] : null; return entry && entry.guest ? { guest: entry.guest, list: !!entry.guestList, url: entry.url } : null; }
+  function guestIdentity(index) { var entry = index !== null && index >= nativeCount ? sources[index] : null; return entry && entry.guest ? { guest: entry.guest, list: !!entry.guestList, group: entry.group || '', url: entry.url } : null; }
   function findGuest(identity) {
-    for (var index = nativeCount; index < sources.length; index += 1) { var entry = sources[index]; if (entry.url === identity.url && entry.guest === identity.guest && !!entry.guestList === identity.list) return index; }
+    for (var index = nativeCount; index < sources.length; index += 1) { var entry = sources[index]; if (entry.url === identity.url && entry.guest === identity.guest && !!entry.guestList === identity.list && (entry.group || '') === identity.group) return index; }
     return -1;
   }
   function groupButton(key) { return Array.prototype.find.call($('groups').querySelectorAll('.group-button'), function (button) { return button.dataset.group === key; }) || null; }
@@ -246,8 +262,12 @@
     var focusedGroup = $('groups').contains(document.activeElement) ? document.activeElement.dataset.group : null;
     var focusedChannel = $('channels').contains(document.activeElement);
     if (watchChannels !== null) closeWatchChannels();
-    if (chosen) { var found = findGuest(chosen); selected = found >= 0 ? found : 0; }
-    if (switchPending && selected !== oldSelected) cancelSwitch();
+    var found = chosen ? findGuest(chosen) : -1; if (chosen) selected = found >= 0 ? found : 0;
+    // A queued arrow press (always to the selected channel) follows it to its new index.
+    if (switchPending && selected !== oldSelected) {
+      if (found >= 0) { scheduler.request({ index: selected, requestedAt: performance.now(), retry: false }); if (announcementIndex === oldSelected) announcementIndex = selected; }
+      else cancelSwitch();
+    }
     if (playing) {
       var moved = findGuest(playing);
       if (moved < 0) stop();
@@ -290,7 +310,7 @@
     liveLists[tag] = { entries: entries, groups: groups, labels: api.groupDisplayNames(groups), hls: !!hls, playlist: source.url };
     if (!entries.length) liveLoading[tag] = 'empty';
     if (liveOrder.indexOf(tag) < 0) liveOrder.push(tag);
-    refreshGuests(); renderGroupsKeepFocus();
+    refreshGuests(); renderGroupsKeepFocus(); applyPendingProviderView(tag);
   }
   // A provider saved before this version has no copy yet: its saved
   // catalogue is read once, a batch at a time, keeping live channels only.
@@ -335,16 +355,20 @@
   }
   // The active provider's copy, rewritten when its catalogue, link type or
   // customization changed; never while the owner is pressing keys.
+  var LIVE_DIRTY_KEY = 'lg-stream-live-dirty-v1';
+  function liveDirty(ns) { try { return localStorage.getItem(localKey(LIVE_DIRTY_KEY, ns)) === '1'; } catch (_) { return false; } }
+  function markLiveDirty(ns, dirty) { try { if (dirty) localStorage.setItem(localKey(LIVE_DIRTY_KEY, ns), '1'); else localStorage.removeItem(localKey(LIVE_DIRTY_KEY, ns)); } catch (_) {} }
   function scheduleLiveSnapshot(force) {
-    if (force) liveSnapshotForce = true;
+    if (force) { liveSnapshotForce = true; if (activePlaylistUrl) markLiveDirty(activeNs, true); }
     clearTimeout(liveSnapshotTimer); liveSnapshotTimer = setTimeout(writeLiveSnapshot, 4000);
   }
-  function writeLiveSnapshot() {
+  function liveSnapshotReady() { return sourceMode === 'playlist' && !!activePlaylistUrl && !!activeCatalogRevision && nativeCount > 0 && sources.length >= nativeCount && !!displayOrder && !!displayOrder.tv; }
+  function writeLiveSnapshot(now) {
     liveSnapshotTimer = null;
-    if (unloading || sourceMode !== 'playlist' || !activePlaylistUrl || !activeCatalogRevision || !nativeCount || !displayOrder || !displayOrder.tv) return;
-    if (playlistRunning || switchPending || document.hidden || Date.now() - lastUserActivityAt < 2000) { scheduleLiveSnapshot(false); return; }
+    if ((unloading && !now) || !liveSnapshotReady()) return;
+    if (!now && (playlistRunning || switchPending || document.hidden || Date.now() - lastUserActivityAt < 2000)) { scheduleLiveSnapshot(false); return; }
     var ns = activeNs; var info = liveInfo[ns];
-    if (!liveSnapshotForce && info && info.revision === activeCatalogRevision && info.transport === liveTransport) return;
+    if (!liveSnapshotForce && !liveDirty(ns) && info && info.revision === activeCatalogRevision && info.transport === liveTransport) return;
     liveSnapshotForce = false;
     var order = displayOrder.tv.order || []; var list = [];
     for (var position = 0; position < order.length; position += 1) {
@@ -352,7 +376,20 @@
       var entry = sources[index]; list.push({ n: entry.name, g: entry.group || '', l: entry.poster || '', u: entry.url });
     }
     liveInfo[ns] = { revision: activeCatalogRevision, transport: liveTransport, count: list.length };
-    catalogStore.saveMeta([{ key: LIVE_LIST_KEY, source: activePlaylistUrl, revision: activeCatalogRevision, transport: liveTransport, list: list }, { key: LIVE_INFO_KEY, revision: activeCatalogRevision, transport: liveTransport, count: list.length }], null, ns);
+    catalogStore.saveMeta([{ key: LIVE_LIST_KEY, source: activePlaylistUrl, revision: activeCatalogRevision, transport: liveTransport, list: list }, { key: LIVE_INFO_KEY, revision: activeCatalogRevision, transport: liveTransport, count: list.length }], null, ns).then(function (result) { if (result.state === 'complete' && !liveSnapshotForce) markLiveDirty(ns, false); });
+  }
+  // Before the active catalogue goes away: a pending write happens now. When
+  // the catalogue is already gone, a changed copy is removed instead, so the
+  // other providers' view rebuilds it from the saved catalogue.
+  function flushLiveSnapshot() {
+    var pending = liveSnapshotTimer !== null; clearTimeout(liveSnapshotTimer); liveSnapshotTimer = null;
+    if (!activePlaylistUrl) return;
+    var ns = activeNs; var info = liveInfo[ns];
+    var stale = liveSnapshotForce || liveDirty(ns) || (pending && !(info && info.revision === activeCatalogRevision && info.transport === liveTransport));
+    if (!stale) return;
+    if (liveSnapshotReady()) { writeLiveSnapshot(true); return; }
+    liveSnapshotForce = false; liveInfo[ns] = null;
+    catalogStore.saveMeta([], [LIVE_LIST_KEY, LIVE_INFO_KEY], ns).then(function (result) { if (result.state === 'complete') markLiveDirty(ns, false); });
   }
   function listedHls(entry) {
     var list = liveLists[entry.guest]; if (!list || !list.hls) return '';
@@ -458,9 +495,11 @@
     LGI18n.text($('status'), 'جارٍ إعادة الاتصال… (' + reconnect.consecutive + '/' + RECONNECT_DELAYS.length + ')');
     reconnect.timer = setTimeout(function () {
       reconnect.timer = null;
-      if (playingIndex !== index || !retryablePlayback() || document.hidden || unloading) return;
+      // reconnect.index follows the channel if a provider list moved it meanwhile.
+      var target = reconnect.index;
+      if (target === null || playingIndex !== target || !retryablePlayback() || document.hidden || unloading) return;
       reconnect.lastAttemptAt = Date.now();
-      scheduler.immediate({ index: index, requestedAt: performance.now(), retry: true, auto: true });
+      scheduler.immediate({ index: target, requestedAt: performance.now(), retry: true, auto: true });
     }, delay);
     return true;
   }
@@ -736,11 +775,31 @@
       button.classList.toggle('active', button.dataset.section === activeSection);
     });
   }
+  // Another provider's group and channel: provider tag, group name and the
+  // channel's numeric key (never its link).
+  var pendingProviderView = null;
+  function providerViewState() {
+    var listed = activeSection === 'tv' ? parseProviderKey(activeGroup) : null;
+    if (!listed) return pendingProviderView && activeGroup === '' ? pendingProviderView : undefined;
+    var entry = isListed(selected) && sources[selected].guest === listed.tag ? sources[selected] : null;
+    return { tag: listed.tag, group: listed.group, key: entry ? api.entryKey(entry.url) : null };
+  }
+  function applyPendingProviderView(tag) {
+    var view = pendingProviderView; if (!view || view.tag !== tag) return; pendingProviderView = null;
+    var block = liveBlocks[tag];
+    if (activeSection !== 'tv' || activeGroup !== '' || !block || (view.group !== null && !block.byGroup[view.group])) return;
+    var focusChannels = $('channels').contains(document.activeElement) || document.activeElement === document.body;
+    activeGroup = providerKey(tag, view.group); var list = visibleIndexes(); var at = -1;
+    if (typeof view.key === 'number') for (var position = 0; position < list.length; position += 1) if (api.entryKey(sources[list[position]].url) === view.key) { at = position; break; }
+    if (at >= 0) selected = list[at];
+    channelWindowStart = Math.max(0, at - 4); renderGroups(); renderChannels();
+    if (focusChannels && !watchMode && at >= 0) focusSelected();
+  }
   function saveViewState(detailsOpen) {
     if (!activeCatalogRevision || !sources.length) return;
     try {
       // Persist the provider-order index so existing saved views survive display reordering.
-      localStorage.setItem(localKey(VIEW_KEY), JSON.stringify({ revision: activeCatalogRevision, section: activeSection, category: activeCategory, filterVersion: 3, groupIndex: sectionIndex().groups.indexOf(activeGroup), favoriteGroup: activeSection === 'favorites' ? activeGroup : undefined, sort: contentSort, sortReverse: sortReverse, selected: isGuest(selected) ? 0 : selected, favorites: Object.keys(favorites).map(Number).filter(function (index) { return !isGuest(index); }), channelWindowStart: watchChannels === null ? channelWindowStart : watchChannelsWindow, contentWindowStart: contentWindowStart, groupScrollTop: $('groups').scrollTop, channelScrollTop: $('channels').scrollTop, contentScrollTop: $('movie-browser').scrollTop, detailsOpen: !!detailsOpen }));
+      localStorage.setItem(localKey(VIEW_KEY), JSON.stringify({ revision: activeCatalogRevision, section: activeSection, category: activeCategory, filterVersion: 3, groupIndex: sectionIndex().groups.indexOf(activeGroup), favoriteGroup: activeSection === 'favorites' ? activeGroup : undefined, sort: contentSort, sortReverse: sortReverse, selected: isGuest(selected) ? 0 : selected, favorites: Object.keys(favorites).map(Number).filter(function (index) { return !isGuest(index); }), channelWindowStart: watchChannels === null ? channelWindowStart : watchChannelsWindow, contentWindowStart: contentWindowStart, providerView: providerViewState(), groupScrollTop: $('groups').scrollTop, channelScrollTop: $('channels').scrollTop, contentScrollTop: $('movie-browser').scrollTop, detailsOpen: !!detailsOpen }));
     } catch (_) {}
   }
   function scheduleViewSave() { if (unloading) return; clearTimeout(viewTimer); viewTimer = setTimeout(function () { saveViewState(detailsIndex !== null); }, 120); }
@@ -816,6 +875,8 @@
     contentSort = state && ['provider', 'newest', 'year', 'rating', 'quality', 'added', 'alpha'].indexOf(state.sort) >= 0 ? state.sort : 'provider';
     sortReverse = !!(state && state.sortReverse) && REVERSIBLE_SORTS.indexOf(contentSort) >= 0;
     selected = state ? Number(state.selected) || 0 : 0; channelWindowStart = state ? Number(state.channelWindowStart) || 0 : 0; contentWindowStart = state ? Number(state.contentWindowStart) || 0 : 0;
+    var savedProvider = state && state.providerView;
+    pendingProviderView = savedProvider && typeof savedProvider.tag === 'string' && savedProvider.tag !== activeTag() && sourceOfTag(savedProvider.tag) && isExpanded(savedProvider.tag) && (savedProvider.group === null || typeof savedProvider.group === 'string') ? { tag: savedProvider.tag, group: savedProvider.group, key: typeof savedProvider.key === 'number' ? savedProvider.key : null } : null;
     pendingViewState = state; renderPrimary(); renderGroups(); renderChannels();
     if (state) requestAnimationFrame(function () { $('groups').scrollTop = Number(state.groupScrollTop) || 0; $('channels').scrollTop = Number(state.channelScrollTop) || 0; $('movie-browser').scrollTop = Number(state.contentScrollTop) || 0; });
     renderSourceCard();
@@ -1118,22 +1179,22 @@
       var button = document.createElement('button'); button.type = 'button'; button.className = 'group-button' + (item.key === activeGroup || item.key === holder ? ' active' : '') + (item.nested ? ' nested-group' : '');
       button.dataset.group = item.key;
       if (item.header) {
-        button.classList.add('provider-header'); button.setAttribute('aria-expanded', String(item.open));
+        button.classList.add('provider-header', 'ui-text'); button.setAttribute('aria-expanded', String(item.open));
         var name = document.createElement('span'); name.className = 'provider-name'; LGI18n.provider(name, item.name, DEFAULT_SOURCE_NAME); button.appendChild(name);
         if (item.count !== null) { var count = document.createElement('span'); count.className = 'provider-count'; LGI18n.text(count, countText(item.count, 'channel')); button.appendChild(count); }
       } else if (item.status) {
-        button.classList.add('provider-status'); LGI18n.text(button, PROVIDER_STATES[item.status] || PROVIDER_STATES.loading);
+        button.classList.add('provider-status', 'ui-text'); LGI18n.text(button, PROVIDER_STATES[item.status] || PROVIDER_STATES.loading);
       } else {
         if (selectState && selectState.kind === 'group' && selectState.items.has(item.key)) markSelected(button, true);
         if (moveState && moveState.kind === 'group' && moveState.items.indexOf(item.key) >= 0) button.classList.add('is-moving');
         if (item.key === NEW_GROUP) { button.classList.add('new-group'); LGI18n.text(button, 'جديد (' + fresh.length + ')'); }
-        else LGI18n.provider(button, item.raw, item.text, item.label);
+        else { if (!item.raw) button.classList.add('ui-text'); LGI18n.provider(button, item.raw, item.text, item.label); }
       }
       button.addEventListener('focus', function (event) {
         event.currentTarget.scrollIntoView({ block: 'nearest' });
         var key = event.currentTarget.dataset.group;
         if (isFoldKey(key) || activeGroup === key) return;
-        activeGroup = key; contentWindowStart = 0; channelWindowStart = 0;
+        pendingProviderView = null; activeGroup = key; contentWindowStart = 0; channelWindowStart = 0;
         Array.prototype.forEach.call($('groups').querySelectorAll('.group-button'), function (own) { own.classList.toggle('active', own === event.currentTarget); });
         renderChannels(); saveViewState(false);
       });
@@ -2733,6 +2794,7 @@
       playbackSource = api.nativeHlsSource(playbackSource, activePlaylistUrl);
     }
     playingHls = playbackSource !== sources[index].url;
+    checkHeldList();
     if (!player.start(playbackSource, index + 1, intent.requestedAt, { watchStall: entrySection(index) === 'tv' })) return;
     if (entrySection(index) === 'movies' || entrySection(index) === 'series') setWatchMode(true);
   }
@@ -2814,7 +2876,7 @@
     setWatchMode(false);
     playingIndex = null;
     lastConfirmIndex = null; lastConfirmAt = 0;
-    player.stop();
+    player.stop(); checkHeldList();
     updateChannelStates();
     LGI18n.provider($('channel-title'), null, 'لا يوجد بث محدد');
     $('empty-state').hidden = false;
@@ -3124,10 +3186,11 @@
   }
   function releaseActiveCatalog() {
     if (sources.length && activeCatalogRevision) saveViewState(detailsIndex !== null);
+    flushLiveSnapshot();
     sourceGeneration += 1; if (!cancelPlaylist()) return false; stop();
     clearTimeout(viewTimer); cancelProviderWork();
     automaticReleasedView = null; automaticRestoreMessage = ''; clearTimeout(autoUpdateTimer);
-    releaseProviderLists(); clearTimeout(liveSnapshotTimer); liveSnapshotTimer = null; liveSnapshotForce = false;
+    releaseProviderLists(); liveSnapshotForce = false; pendingProviderView = null;
     catalogViewRevision += 1; favoritesRevision += 1; sources = []; clearCatalogMeta(); activePlaylistUrl = null; activeCatalogRevision = null; activeCatalogSavedAt = 0; favorites = {}; activeGroup = ''; activeSection = 'tv'; sourceMode = 'manual'; selected = 0; contentWindowStart = 0; channelWindowStart = 0;
     visibleCacheKey = ''; visibleCache = []; sectionCacheKey = ''; sectionCache = null; groupLabelCacheKey = ''; groupLabelCache = new Map(); searchLiveIndexes = []; lastSearch = null;
     return true;
@@ -3233,7 +3296,7 @@
     catalogStore.clearProvider(ns, sourceRecord(remaining, wasActive ? null : activeSourceId)).then(function (result) {
       sourceBusy = false; playlistControls(false);
       if (result.state !== 'complete') { LGI18n.text($('playlist-status'), 'تعذر حذف المصدر. لم نغيّر شيئًا.'); renderSourceCard(); return; }
-      [VIEW_KEY, MY_LIST_KEY, SERIES_PROGRESS_KEY, INTRO_KEY].forEach(function (base) { try { localStorage.removeItem(localKey(base, ns)); } catch (_) {} });
+      [VIEW_KEY, MY_LIST_KEY, SERIES_PROGRESS_KEY, INTRO_KEY, LIVE_DIRTY_KEY].forEach(function (base) { try { localStorage.removeItem(localKey(base, ns)); } catch (_) {} });
       delete favoriteSnapshots[ns]; delete liveLists[ns || 'main']; delete liveLoading[ns || 'main']; delete liveInfo[ns]; delete folds[ns || 'main']; saveFolds(); if (!wasActive) refreshGuests();
       forgetRatings(ns);
       sourceList = remaining;
@@ -4689,7 +4752,7 @@
   });
   window.addEventListener('pageshow', function () { unloading = false; restoreRetryAt = 0; scheduleAutoUpdate(); });
   window.addEventListener('pagehide', function () {
-    unloading = true; ['exit-confirm', 'settings-home', 'appearance-panel', 'category-picker'].forEach(function (id) { $(id).hidden = true; }); exitReturn = null; settingsReturn = null; clearTimeout(viewTimer); saveViewState(detailsIndex !== null); cancelPlaylist(); cancelSpeed(); speedResults = []; $('speed-results').replaceChildren(); stop();
+    unloading = true; ['exit-confirm', 'settings-home', 'appearance-panel', 'category-picker'].forEach(function (id) { $(id).hidden = true; }); exitReturn = null; settingsReturn = null; clearTimeout(viewTimer); saveViewState(detailsIndex !== null); flushLiveSnapshot(); cancelPlaylist(); cancelSpeed(); speedResults = []; $('speed-results').replaceChildren(); stop();
     if (!automaticReleasedView && sourceMode === 'playlist' && sources.length) automaticReleasedView = captureRuntimeView();
     catalogViewRevision += 1; favoritesRevision += 1; sources = []; clearCatalogMeta(); favorites = {}; activeGroup = ''; activeSection = 'tv'; selected = 0; contentWindowStart = 0; channelWindowStart = 0; renderPrimary(); renderGroups(); renderChannels();
     $('playlist-url').value = ''; inputs.forEach(function (input) { input.value = ''; });
