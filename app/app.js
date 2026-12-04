@@ -372,10 +372,12 @@
         });
       } else {
         // Each sort value is computed once per item, not once per comparison.
-        var keyed = indexes.map(function (index) { return { index: index, value: sortValue(index, contentSort) }; });
+        var byRating = contentSort === 'rating';
+        var keyed = indexes.map(function (index) { if (!byRating) return { index: index, value: sortValue(index, contentSort), tier: 0 }; var rating = bestRating(index); var value = rating ? Number(rating.value) || null : null; return { index: index, value: value, tier: value !== null && rating.kind === 'provider' ? 1 : 0 }; });
         keyed.sort(function (a, b) {
           if (a.value === null && b.value === null) return a.index - b.index;
           if (a.value === null) return 1; if (b.value === null) return -1;
+          if (a.tier !== b.tier) return a.tier - b.tier;
           return (sortReverse ? a.value - b.value : b.value - a.value) || a.index - b.index;
         });
         indexes = keyed.map(function (item) { return item.index; });
@@ -985,6 +987,15 @@
     if (!full) $('movie-focus').textContent = '';
     if (full && event.target.classList.contains('movie-card')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
+  var LANGUAGE_TAGS = { AR: 'عربي', MULTI: 'متعدد' };
+  function cardTag(name) {
+    var text = String(name || ''); var parts = [];
+    var lang = /^\s*[|\[(]\s*([A-Za-z]{2,6})\s*[|\])]/.exec(text);
+    if (lang) { var code = lang[1].toUpperCase(); parts.push(LANGUAGE_TAGS[code] || code); }
+    var quality = /\b(4k|uhd|2160p|fhd|1080p|hdr10\+?|hdr|dolby vision|dv)\b/i.exec(text);
+    if (quality) { var q = quality[1].toUpperCase(); parts.push(q === 'UHD' || q === '2160P' ? '4K' : q === 'DOLBY VISION' ? 'DV' : q); }
+    return parts.join(' · ');
+  }
   function movieCard(index) {
       var card = document.createElement('button'); card.type = 'button'; card.className = 'movie-card'; card.dataset.index = index;
       var details = sources[index] || {};
@@ -993,6 +1004,8 @@
       card.addEventListener('focus', function (event) { selected = Number(event.currentTarget.dataset.index); saveViewState(false); $('movie-focus').textContent = name.textContent; event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
       card.addEventListener('click', function () { if (activeSection === 'series') openSeries(index); else openDetails(index); });
       if (activeSection === 'movies') applyCardRating(card, index);
+      var tagText = cardTag(details.name);
+      if (tagText) { var tag = document.createElement('b'); tag.className = 'card-tag'; tag.setAttribute('aria-hidden', 'true'); tag.textContent = tagText; card.appendChild(tag); }
       if (myList.length) markCard(card, index);
       return card;
   }

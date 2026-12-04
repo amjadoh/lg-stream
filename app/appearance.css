@@ -138,3 +138,4 @@ body.grid-full .blue-mini:not([hidden]) { display: inline-flex; }
 /* mixed Arabic/English names keep their own word order */
 .channel-label, .group-button, .provider-tag, #watch-channel-name, .movie-focus, .card-title { unicode-bidi: plaintext; }
 #watch-provider { font-size: 22px; color: var(--text); border-color: var(--accent); }
+.movie-card .card-tag { position: absolute; z-index: 2; bottom: 10px; left: 10px; padding: 3px 9px; border-radius: 7px; background: rgba(3,7,19,.85); color: #f4ead5; font-size: 20px; font-weight: 700; line-height: 1.3; }
