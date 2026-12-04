@@ -125,6 +125,38 @@
         return { state: 'complete', source: meta.source, entries: entries, revision: meta.revision, savedAt: meta.savedAt, hiddenGroups: preferences && sameAccount(preferences.source, meta.source) ? copyHiddenGroups(preferences.hiddenGroups) : null, liveTransport: transport && sameAccount(transport.source, meta.source) && transport.value === 'hls' ? 'hls' : 'original' };
       } catch (_) { return { state: 'error' }; }
     }
+    // Read a saved catalogue chunk by chunk and keep only what pick() returns
+    // for each entry (null drops it). Each batch is released before the next
+    // is read, so only one batch and the picked items are held at once: used
+    // to list another provider's live channels without loading its catalogue.
+    async function loadPicked(ns, pick) {
+      ns = ns || ''; if (!validNamespace(ns) || typeof pick !== 'function') return { state: 'error' };
+      try {
+        var started = await begin('meta', 'readonly');
+        var database = started.database; var metaStore = started.transaction.objectStore('meta');
+        var records = await Promise.all([requestResult(metaStore.get(scopedKey('active', ns))), requestResult(metaStore.get(scopedKey('group-visibility', ns))), requestResult(metaStore.get(scopedKey('live-transport', ns)))]);
+        var meta = records[0]; var preferences = records[1]; var transport = records[2];
+        if (!meta) return { state: 'empty' };
+        if (!meta.revision || !meta.source || !Number.isSafeInteger(meta.count) || meta.count <= 0 || meta.chunkCount !== Math.ceil(meta.count / CHUNK_SIZE)) return { state: 'corrupt' };
+        var picked = []; var seen = 0;
+        for (var first = 0; first < meta.chunkCount; first += LOAD_BATCH_CHUNKS) {
+          var transaction = (await begin('chunks', 'readonly', database)).transaction;
+          var done = transactionDone(transaction); var store = transaction.objectStore('chunks'); var requests = [];
+          for (var index = first; index < Math.min(meta.chunkCount, first + LOAD_BATCH_CHUNKS); index += 1) requests.push(requestResult(store.get(chunkPrefix(ns) + meta.revision + ':' + index)));
+          var batch = (await Promise.all([Promise.all(requests), done]))[0];
+          for (var item = 0; item < batch.length; item += 1) {
+            var chunk = batch[item];
+            if (!chunk || chunk.revision !== meta.revision || !Array.isArray(chunk.entries) || chunk.entries.length !== Math.min(CHUNK_SIZE, meta.count - seen)) return { state: 'corrupt' };
+            for (var at = 0; at < chunk.entries.length; at += 1) { var kept = pick(chunk.entries[at]); if (kept) picked.push(kept); }
+            seen += chunk.entries.length; batch[item] = null;
+          }
+          batch = null;
+          if (first + LOAD_BATCH_CHUNKS < meta.chunkCount) await yieldTask();
+        }
+        if (seen !== meta.count) return { state: 'corrupt' };
+        return { state: 'complete', source: meta.source, entries: picked, revision: meta.revision, hiddenGroups: preferences && sameAccount(preferences.source, meta.source) ? copyHiddenGroups(preferences.hiddenGroups) : null, liveTransport: transport && sameAccount(transport.source, meta.source) && transport.value === 'hls' ? 'hls' : 'original' };
+      } catch (_) { return { state: 'error' }; }
+    }
     async function cleanup(database, revision, ns) {
       try {
         var transaction = database.transaction('chunks', 'readwrite');
@@ -324,7 +356,7 @@
       if (!activeWrite) { writeGeneration += 1; return true; }
       try { activeWrite.abort(); writeGeneration += 1; activeWrite = null; return true; } catch (_) { return false; }
     }
-    return { load: load, save: save, sweep: sweep, clear: clear, clearCatalog: clearCatalog, clearProvider: clearProvider, cancel: cancel, saveHiddenGroups: saveHiddenGroups, saveLiveTransport: saveLiveTransport, loadMeta: loadMeta, saveMeta: saveMeta };
+    return { load: load, loadPicked: loadPicked, save: save, sweep: sweep, clear: clear, clearCatalog: clearCatalog, clearProvider: clearProvider, cancel: cancel, saveHiddenGroups: saveHiddenGroups, saveLiveTransport: saveLiveTransport, loadMeta: loadMeta, saveMeta: saveMeta };
   }
   return { createStore: createStore, sameAccount: sameAccount, scopedKey: scopedKey, CHUNK_SIZE: CHUNK_SIZE };
 }));

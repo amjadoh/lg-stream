@@ -138,4 +138,16 @@ body.grid-full .blue-mini:not([hidden]) { display: inline-flex; }
 /* mixed Arabic/English names keep their own word order */
 .channel-label, .group-button, .provider-tag, #watch-channel-name, .movie-focus, .card-title { unicode-bidi: plaintext; }
 #watch-provider { font-size: 22px; color: var(--text); border-color: var(--accent); }
+/* Live TV with several providers: one folding header per provider. The state
+   mark is drawn with borders (the TV font shows the triangle glyph as a box). */
+.group-button.provider-header { display: flex; align-items: center; gap: 12px; margin-top: 10px; border-bottom: 1px solid var(--line); font-weight: 700; }
+.group-button.provider-header::before { content: ''; flex-shrink: 0; width: 0; height: 0; border-block: 10px solid transparent; border-inline-start: 13px solid currentColor; border-inline-end: 0; }
+.group-button.provider-header[aria-expanded="true"]::before { border-block: 0; border-top: 13px solid currentColor; border-inline: 10px solid transparent; }
+.provider-header .provider-name { flex: 1; min-width: 0; unicode-bidi: plaintext; }
+.provider-header .provider-count { flex-shrink: 0; font-size: 22px; font-weight: 400; color: var(--muted); }
+.provider-header:focus .provider-count { color: inherit; }
+.group-button.nested-group { padding-inline-start: 36px; }
+.group-button.provider-status { font-size: 22px; color: var(--muted); padding-inline-start: 36px; }
+.group-button.provider-status:focus { color: var(--focus-text); }
+.favorite-button:disabled { opacity: .35; }
 .movie-card .card-tag { position: absolute; z-index: 2; bottom: 10px; left: 10px; padding: 3px 9px; border-radius: 7px; background: rgba(3,7,19,.85); color: #f4ead5; font-size: 20px; font-weight: 700; line-height: 1.3; }
