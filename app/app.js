@@ -816,9 +816,11 @@
   }
   function updateVisiblePosters() {
     posterFrame = null; var browser = $('movie-browser'); if (browser.hidden) return;
+    // A check booked before a held key's next move waits for the rest too.
+    if (performance.now() - lastGridMove < POSTER_REST_MS) { schedulePosterCheck(); return; }
     var bounds = browser.getBoundingClientRect(); var first = $('movie-grid').firstElementChild;
     // One row past each edge too, so the next row down or up already shows its posters.
-    var margin = first ? first.getBoundingClientRect().height : 0;
+    var margin = first ? first.getBoundingClientRect().height * 1.5 : 0;
     Array.prototype.forEach.call($('movie-grid').querySelectorAll('img[data-src]'), function (poster) {
       var card = poster.parentNode.getBoundingClientRect();
       if (card.bottom <= bounds.top - margin || card.top >= bounds.bottom + margin || card.right <= bounds.left || card.left >= bounds.right) return;
@@ -838,11 +840,11 @@
     var cards = activeSection === 'movies' || activeSection === 'series';
     $('movie-browser').hidden = !cards;
     $('empty-state').hidden = cards || playingIndex !== null;
-    if (!cards) return;
+    if (!cards) { unfoldGrid(); return; }
     LGI18n.text($('movie-count'), indexes.length + (activeSection === 'movies' ? ' فيلم' : ' مسلسل'));
     if (activeGroup === NEW_GROUP) LGI18n.text($('movie-title'), 'جديد'); else LGI18n.provider($('movie-title'), activeGroup, activeSection === 'movies' ? 'الأفلام' : 'المسلسلات', sectionIndex().groupLabels.get(activeGroup));
     $('movie-grid').replaceChildren();
-    contentWindowStart = Math.max(0, Math.min(contentWindowStart, contentMaxStart(indexes.length)));
+    contentWindowStart = Math.floor(Math.max(0, Math.min(contentWindowStart, contentMaxStart(indexes.length))) / GRID_COLS) * GRID_COLS;
     indexes.slice(contentWindowStart, contentWindowStart + contentWindowSize).forEach(function (index) { $('movie-grid').appendChild(movieCard(index)); });
     movieGridKey = visibleCacheKey;
     renderSortMenu(indexes); schedulePosterCheck(); scheduleRatingFill();
@@ -853,7 +855,7 @@
   function renderMovieWindow() {
     var indexes = visibleIndexes(); var grid = $('movie-grid');
     if (movieGridKey === null || movieGridKey !== visibleCacheKey || watchChannels !== null) { renderChannels(); return; }
-    contentWindowStart = Math.max(0, Math.min(contentWindowStart, contentMaxStart(indexes.length)));
+    contentWindowStart = Math.floor(Math.max(0, Math.min(contentWindowStart, contentMaxStart(indexes.length))) / GRID_COLS) * GRID_COLS;
     var wanted = indexes.slice(contentWindowStart, contentWindowStart + contentWindowSize); var keep = {};
     wanted.forEach(function (index) { keep[index] = true; });
     Array.prototype.slice.call(grid.children).forEach(function (card) { if (!keep[card.dataset.index]) grid.removeChild(card); });
@@ -875,8 +877,11 @@
   var pointerAt = '';
   document.addEventListener('mousemove', function (event) {
     var at = event.screenX + ',' + event.screenY; if (at === pointerAt) return; pointerAt = at; pointerInput = true;
-    if (document.body.classList.contains('grid-full')) { document.body.classList.remove('grid-full'); $('movie-focus').textContent = ''; }
+    unfoldGrid();
   }, true);
+  // The Magic Remote wheel is pointer input too.
+  document.addEventListener('wheel', function () { pointerInput = true; }, true);
+  function unfoldGrid() { if (document.body.classList.contains('grid-full')) { document.body.classList.remove('grid-full'); $('movie-focus').textContent = ''; } }
   document.addEventListener('focusin', function (event) {
     var full = !pointerInput && !watchMode && (activeSection === 'movies' || activeSection === 'series') && $('movie-browser').contains(event.target);
     if (document.body.classList.contains('grid-full') === full) return;
@@ -2460,7 +2465,10 @@
   function stepSeek(forward) {
     var video = $('video-host').querySelector('video'); if (!video || !isFinite(video.duration)) return;
     var increment = Math.max(10, Math.round(video.duration / 100 / 10) * 10);
-    queueSeek((pendingSeek === null ? video.currentTime : pendingSeek) + (forward ? increment : -increment));
+    var target = (pendingSeek === null ? video.currentTime : pendingSeek) + (forward ? increment : -increment);
+    // Stay inside what the source can seek to, so the slider never shows a spot the video cannot reach.
+    if (video.seekable && video.seekable.length) target = Math.max(video.seekable.start(0), Math.min(video.seekable.end(video.seekable.length - 1), target));
+    queueSeek(target);
   }
   function queueSeek(seconds) {
     var video = $('video-host').querySelector('video'); if (!video || !isOnDemand() || !isFinite(seconds)) return;
