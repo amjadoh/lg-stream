@@ -111,6 +111,13 @@
   // saved into this catalogue. Still one stream at a time.
   var FAVORITE_SNAPSHOT_KEY = 'live-favorites'; var favoriteSnapshots = Object.create(null); var favoriteRemovals = Object.create(null);
   var nativeCount = 0; // entries of the active catalogue; guests follow
+  var COUNT_FORMS = { channel: ['قناة واحدة', 'قناتان', 'قنوات', 'قناة', 'قناة'], movie: ['فيلم واحد', 'فيلمان', 'أفلام', 'فيلمًا', 'فيلم'], series: ['مسلسل واحد', 'مسلسلان', 'مسلسلات', 'مسلسلًا', 'مسلسل'] };
+  function countText(n, kind) {
+    var f = COUNT_FORMS[kind], r = n % 100, num = Number(n).toLocaleString('en-US');
+    if (n === 1) return f[0]; if (n === 2) return f[1];
+    return num + ' ' + (r >= 3 && r <= 10 ? f[2] : r >= 11 ? f[3] : f[4]);
+  }
+  function hasGuests() { return sources.length > 0 && isGuest(sources.length - 1); }
   function isGuest(index) { return !!(sources[index] && sources[index].guest); }
   function readFavoriteSnapshot(ns) { var list = favoriteSnapshots[ns || '']; return Array.isArray(list) ? list : null; }
   function keepFavoriteSnapshot(ns, record) {
@@ -930,7 +937,7 @@
     $('movie-browser').hidden = !cards;
     $('empty-state').hidden = cards || playingIndex !== null;
     if (!cards) { unfoldGrid(); return; }
-    LGI18n.text($('movie-count'), indexes.length + (activeSection === 'movies' ? ' فيلم' : ' مسلسل'));
+    LGI18n.text($('movie-count'), countText(indexes.length, activeSection === 'movies' ? 'movie' : 'series'));
     if (activeGroup === NEW_GROUP) LGI18n.text($('movie-title'), 'جديد'); else LGI18n.provider($('movie-title'), activeGroup, activeSection === 'movies' ? 'الأفلام' : 'المسلسلات', sectionIndex().groupLabels.get(activeGroup));
     $('movie-grid').replaceChildren();
     contentWindowStart = Math.floor(Math.max(0, Math.min(contentWindowStart, contentMaxStart(indexes.length))) / GRID_COLS) * GRID_COLS;
@@ -2239,14 +2246,14 @@
   }
   function renderChannels() {
     var indexes = visibleIndexes();
-    LGI18n.text($('channel-count'), indexes.length + ' قناة');
+    LGI18n.text($('channel-count'), countText(indexes.length, 'channel'));
     renderMovies(indexes);
     $('channels').replaceChildren();
     $('channel-empty').hidden = indexes.length > 0;
     LGI18n.html($('channel-empty'), sources.length ? 'لا توجد قنوات مطابقة<br><span>غيّر المجموعة أو البحث</span>' : 'قنواتك تظهر هنا<br><span>أضف مصدرًا للبدء</span>');
     LGI18n.text($('empty-title'), sources.length ? 'اختر قناة وابدأ المشاهدة' : 'مساحتك للمشاهدة');
-    LGI18n.text($('empty-description'), sources.length ? 'تم تحميل ' + sources.length + ' قناة أو فيديو. تنقّل بالأسهم ثم اضغط موافق.' : 'أضف رابط M3U كاملًا أو روابط مباشرة.');
-    LGI18n.text($('start-button'), sources.length ? 'تغيير القائمة' : 'إضافة قائمة M3U');
+    LGI18n.text($('empty-description'), sources.length ? 'تم تحميل ' + Number(sources.length).toLocaleString('en-US') + ' قناة أو فيديو. تنقّل بالأسهم ثم اضغط موافق.' : 'أضف رابط M3U كاملًا أو روابط مباشرة.');
+    LGI18n.text($('start-button'), 'إضافة قائمة M3U'); $('start-button').hidden = sources.length > 0;
     var contentMode = activeSection === 'movies' || activeSection === 'series';
     channelWindowStart = Math.max(0, Math.min(channelWindowStart, Math.max(0, indexes.length - channelWindowSize)));
     var start = contentMode ? 0 : channelWindowStart;
@@ -2264,7 +2271,7 @@
       var name = sources[index].name; var arabic = arabicChannelName(index);
       label.className = 'channel-label'; LGI18n.provider(label, name, 'المصدر ' + (index + 1), arabic);
       button.appendChild(number); button.appendChild(label);
-      if (activeSection === 'favorites' && sources.length && isGuest(sources.length - 1) && entrySection(index) === 'tv') { var tag = document.createElement('span'); tag.className = 'provider-tag'; tag.dataset.providerText = 'true'; tag.textContent = isGuest(index) ? sources[index].guestName : ((activeSource() || {}).name || ''); button.appendChild(tag); }
+      if (activeSection === 'favorites' && hasGuests() && entrySection(index) === 'tv') { var tag = document.createElement('span'); tag.className = 'provider-tag'; tag.dataset.providerText = 'true'; tag.textContent = isGuest(index) ? sources[index].guestName : ((activeSource() || {}).name || ''); button.appendChild(tag); }
       if (selectState && selectState.kind === 'channel' && selectState.items.has(index)) markSelected(button, true);
       if (moveState && moveState.kind === 'channel' && moveState.items.indexOf(index) >= 0) button.classList.add('is-moving');
       if (newFlags && newFlags[index]) { var badge = document.createElement('span'); badge.className = 'new-badge'; LGI18n.text(badge, 'جديد'); button.appendChild(badge); }
@@ -2305,7 +2312,7 @@
     if (position < channelWindowStart || position >= channelWindowStart + channelWindowSize) { channelWindowStart = Math.max(0, position - 4); renderChannels(); }
     var button = $('channels').querySelector('[data-index="' + index + '"]');
     if (button) button.focus();
-    else $('start-button').focus();
+    else (sources.length ? $('setup-button') : $('start-button')).focus();
   }
   function focusSelected() {
     // With My List open (or left for playback), focus goes back to it, not the library under it.
@@ -2457,6 +2464,8 @@
       var position = visibleIndexes().indexOf(index);
       $('watch-channel-number').textContent = position >= 0 ? String(position + 1) : '';
       $('watch-channel-number').hidden = position < 0;
+      var providerName = activeSection === 'favorites' && hasGuests() && entrySection(index) === 'tv' ? (isGuest(index) ? sources[index].guestName : ((activeSource() || {}).name || '')) : '';
+      $('watch-provider').textContent = providerName; $('watch-provider').hidden = !providerName;
       var video = $('video-host').querySelector('video');
       var quality = index === playingIndex && video ? measuredQuality(video.videoWidth, video.videoHeight) : '';
       announcementQualityReady = !!quality;
@@ -2504,7 +2513,7 @@
     $('fullscreen-hint').hidden = !enabled;
     $('fullscreen-hint').classList.remove('channel-announcement');
     announcementIndex = null; announcementQualityReady = false;
-    $('watch-channel-number').hidden = true; $('watch-quality-row').hidden = true;
+    $('watch-channel-number').hidden = true; $('watch-quality-row').hidden = true; $('watch-provider').hidden = true;
     LGI18n.provider($('watch-channel-name'), '', isOnDemand() ? 'موافق للتحكم · رجوع للخروج' : 'موافق للقنوات · يمين للتحكم');
     requestAnimationFrame(applyPictureFit);
     if (enabled) {
@@ -3978,10 +3987,10 @@
     if (target && target.isConnected && target.offsetParent) target.focus(); else if (selectState && selectState.kind === 'group') focusActiveGroup(); else focusSelected();
   }
   function updateBlueHint() {
-    if (selectState && !watchMode) { LGI18n.text($('blue-hint-text'), 'الزر الأزرق: نقل أو إخفاء المحدد، أو إلغاء'); $('blue-hint').hidden = false; $('footer-note').hidden = true; return; }
+    if (selectState && !watchMode) { LGI18n.text($('blue-hint-text'), 'الزر الأزرق: نقل أو إخفاء المحدد، أو إلغاء'); $('blue-hint').hidden = false; $('blue-mini').hidden = false; return; }
     LGI18n.text($('blue-hint-text'), 'الزر الأزرق: خيارات (ترتيب، نقل، إعادة تسمية، إخفاء)');
     var show = !watchMode && !selectState && !moveState && !!holdTarget(document.activeElement);
-    $('blue-hint').hidden = !show; $('footer-note').hidden = show;
+    $('blue-hint').hidden = !show; $('blue-mini').hidden = !show;
     if (!show) return;
     var seen = false; try { seen = localStorage.getItem(blueTipKey) === '1'; localStorage.setItem(blueTipKey, '1'); } catch (_) { seen = updateBlueHint.shown; }
     if (!seen && !updateBlueHint.shown) showOrganizeStatus('جديد: اضغط الزر الأزرق على أي قناة أو مجموعة لترتيبها أو نقلها أو إخفائها.');

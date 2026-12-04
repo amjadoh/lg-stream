@@ -130,3 +130,11 @@ body.grid-full .viewing-panel { border: 0; border-radius: 0; }
 /* Favorites from several providers: which provider each channel plays from. */
 .provider-tag { margin-inline-start: auto; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: 18px; line-height: 1.4; white-space: nowrap; }
 .channel-button:focus .provider-tag { color: inherit; border-color: currentColor; }
+
+/* 0.14: blue-key hint lives in the top bar; a small dot beside the movie title while posters fill the screen */
+header .blue-hint { flex: 1; justify-content: center; margin: 0 24px; font-size: 22px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.blue-mini { display: none; align-items: center; gap: 6px; font-size: 22px; color: var(--muted); white-space: nowrap; }
+body.grid-full .blue-mini:not([hidden]) { display: inline-flex; }
+/* mixed Arabic/English names keep their own word order */
+.channel-label, .group-button, .provider-tag, #watch-channel-name, .movie-focus, .card-title { unicode-bidi: plaintext; }
+#watch-provider { font-size: 22px; color: var(--text); border-color: var(--accent); }

@@ -170,7 +170,7 @@ async function main() {
     const startsBefore = await page.evaluate(() => window.__mediaStarts || 0);
     await focusChannelNamed('Two 0');
     assert.equal(await page.locator('#blue-hint').isVisible(), true, 'The blue-key legend shows on a channel');
-    assert.equal(await page.locator('#footer-note').isVisible(), false);
+    assert.equal(await page.locator('header #blue-hint').count(), 1, 'The blue-key legend sits in the top bar');
     assert.equal(await page.evaluate(() => localStorage.getItem('lg-stream-blue-tip-v1')), '1', 'The one-time blue-key tip was shown');
     await page.keyboard.down('Enter');
     await page.waitForFunction(count => (window.__mediaStarts || 0) === count + 1, startsBefore);
