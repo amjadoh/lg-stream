@@ -2431,6 +2431,14 @@
     }
     LGI18n.text($('seek-status'), 'هذا الموضع غير متاح في المصدر حاليًا.');
   }
+  // One arrow step on the timeline: 1% of the length in whole 10 s, at least
+  // 10 s, counted from the pending target or the current time (the slider's
+  // value stops updating while it has focus).
+  function stepSeek(forward) {
+    var video = $('video-host').querySelector('video'); if (!video || !isFinite(video.duration)) return;
+    var increment = Math.max(10, Math.round(video.duration / 100 / 10) * 10);
+    queueSeek((pendingSeek === null ? video.currentTime : pendingSeek) + (forward ? increment : -increment));
+  }
   function queueSeek(seconds) {
     var video = $('video-host').querySelector('video'); if (!video || !isOnDemand() || !isFinite(seconds)) return;
     clearTimeout(seekTimer); pendingSeek = Math.max(0, Math.min(video.duration, seconds));
@@ -4090,6 +4098,13 @@
       }
       event.preventDefault(); return;
     }
+    // Movies and episodes: Left/Right with the controls hidden seek straight
+    // away and open the bar on the timeline, as on the TV's own player.
+    if (watchMode && $('media-controls').hidden && (key === 'ArrowLeft' || key === 'ArrowRight') && isOnDemand() && $('track-picker').hidden) {
+      showPlaybackControls();
+      if (!$('seek-position').disabled && !$('media-controls').hidden) { $('seek-position').focus(); stepSeek(key === 'ArrowRight'); }
+      event.preventDefault(); return;
+    }
     if (watchMode && !$('media-controls').hidden && /^Arrow/.test(key)) {
       var media = $('media-controls'); var current = document.activeElement;
       var seekRow = [$('seek-back'), $('seek-position'), $('seek-forward')].filter(function (button) { return !button.disabled && button.offsetParent; });
@@ -4102,11 +4117,7 @@
       }
       if (key === 'ArrowUp' && episodeRow.length && ((seekIndex >= 0 && current !== $('seek-position')) || !seekRow.length)) { episodeRow[0].focus(); event.preventDefault(); return; }
       if (seekIndex >= 0) {
-        if (current === $('seek-position') && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-          var increment = Math.max(10, Math.round(Number(current.max) / 100 / 10) * 10);
-          queueSeek(Math.max(0, Math.min(Number(current.max), Number(current.value) + (key === 'ArrowRight' ? increment : -increment))));
-          event.preventDefault(); return;
-        }
+        if (current === $('seek-position') && (key === 'ArrowLeft' || key === 'ArrowRight')) { stepSeek(key === 'ArrowRight'); event.preventDefault(); return; }
         if (key === 'ArrowDown' && current !== $('seek-position')) $('media-toggle').focus();
         else if (key === 'ArrowUp' && current === $('seek-position')) $('seek-back').focus();
         else if (key === 'ArrowDown' && current === $('seek-position')) $('seek-forward').focus();
