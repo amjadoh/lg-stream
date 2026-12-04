@@ -21,6 +21,8 @@ async function main() {
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
     const page = await context.newPage();
+    // Pointer use unfolds the full-screen cards (the remote folds them).
+    const pointer = async () => { await page.mouse.move(400, 400); await page.mouse.move(430, 420); };
     page.setDefaultTimeout(5000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -73,6 +75,7 @@ async function main() {
     await ready();
 
     // First source: added through the add panel; no input is focused on open.
+    await pointer();
     await page.locator('#setup-button').click();
     assert.equal(await active(), 'link', 'With no source, setup focuses the add choice, not a text field');
     await page.locator('#playlist-url').fill('https://provider.invalid/get.php?username=user&password=pass&type=m3u_plus');
@@ -82,6 +85,7 @@ async function main() {
     assert.doesNotMatch(await page.locator('#status').innerText(), /الجديد/, 'No comparison on the first load');
 
     // The card: refresh focused, name, badge, counts, no URL.
+    await pointer();
     await page.locator('#setup-button').click();
     assert.equal(await active(), 'refresh-saved', 'Sources opens on the card with Refresh focused');
     assert.equal(await page.locator('#source-name').innerText(), 'المصدر الرئيسي');
@@ -98,13 +102,16 @@ async function main() {
     assert.match(await page.locator('#status').innerText(), /الجديد: 3 قناة · 0 فيلم · 0 مسلسل/);
     const groupOrder = () => page.locator('#groups .group-button').evaluateAll(nodes => nodes.map(node => node.dataset.group === '\u0002new' ? 'NEW:' + node.textContent : node.dataset.group));
     assert.deepEqual(await groupOrder(), ['', 'NEW:جديد (3)', 'Fresh', 'G1', 'G2'], 'The new-items entry and the wholly new group lead the list');
+    await pointer();
     await page.locator('#groups .group-button.new-group').click();
     assert.equal(await page.locator('#channels .channel-button').count(), 3);
+    await pointer();
     await page.locator('#groups [data-group="G1"]').click();
     assert.equal(await page.locator('#channels .channel-button').first().locator('.new-badge').count(), 1, 'A new channel leads its group with a badge');
     assert.equal(await page.locator('#channels .channel-button .channel-label').first().innerText(), 'New One');
 
     // Rename: keyboard only after choosing the field; persists across reload.
+    await pointer();
     await page.locator('#setup-button').click();
     await page.locator('#rename-source').click();
     assert.equal(await active(), 'save-source-name', 'Rename focuses Save, not the text field');
@@ -116,6 +123,7 @@ async function main() {
     await ready();
     await page.waitForFunction(() => document.querySelectorAll('#channels .channel-button').length > 0);
     assert.deepEqual((await groupOrder()).slice(0, 3), ['', 'NEW:جديد (3)', 'Fresh'], 'New marks survive a restart until the next refresh');
+    await pointer();
     await page.locator('#setup-button').click();
     assert.equal(await page.locator('#source-name').innerText(), 'اشتراكي');
 
@@ -134,6 +142,7 @@ async function main() {
     await ready();
     assert.equal(await page.locator('#channels .channel-button').count(), 0, 'A stopped source stays stopped after restart');
     assert.equal(await page.evaluate(() => window.__fetches.length), 0, 'and nothing is downloaded');
+    await pointer();
     await page.locator('#setup-button').click();
     assert.equal(await active(), 'toggle-source', 'A stopped source opens on Activate');
     await page.locator('#toggle-source').click();
@@ -155,6 +164,7 @@ async function main() {
     const channelNames = () => page.locator('#channels .channel-button .channel-label').allInnerTexts();
     const focusChannelNamed = name => page.locator('#channels .channel-button', { hasText: name }).first().focus();
     const blue = () => page.evaluate(() => { for (const type of ['keydown', 'keyup']) document.activeElement.dispatchEvent(new KeyboardEvent(type, { key: 'ColorF3Blue', keyCode: 406, which: 406, bubbles: true, cancelable: true })); });
+    await pointer();
     await page.locator('#groups [data-group="G2"]').click();
     // OK plays at once (webOS sends OK as an instant press); blue opens the options.
     const startsBefore = await page.evaluate(() => window.__mediaStarts || 0);
@@ -238,16 +248,19 @@ async function main() {
     assert.equal(await page.locator('#edit-confirm').isVisible(), true, 'One edit from the menu asks to save'); assert.equal(await active(), 'edit-save'); assert.equal(await page.locator('#edit-continue').isVisible(), false); await page.locator('#edit-save').click();
     const order = await page.locator('#groups .group-button').evaluateAll(nodes => nodes.map(node => node.dataset.group));
     assert.ok(order.indexOf('G2') < order.indexOf('G1'), 'Group order saved');
+    await pointer();
     await page.locator('#groups [data-group=""]').click();
     { const all = await channelNames(); assert.ok(all.indexOf('Two 8') >= 0 && all.indexOf('Two 8') < all.indexOf('One 0') && all.indexOf('Two 8') < all.indexOf('Two 9'), 'All follows the saved group and channel order'); }
     // Everything survives a restart.
     await page.waitForTimeout(300);
     await ready();
     await page.waitForFunction(() => document.querySelectorAll('#channels .channel-button').length > 0);
+    await pointer();
     await page.locator('#groups [data-group="G2"]').click();
     assert.deepEqual((await channelNames()).slice(0, 3), ['Two 8', 'Two 9', 'Zed 7']);
     assert.equal((await channelNames()).includes('Two 5'), false);
     // Settings organizer: show the hidden channel again, then reset everything.
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#manage-groups-button').click();
     assert.equal(await page.locator('#manager-home').isVisible(), true); assert.equal(await active(), 'organize-channels', 'The manager opens on its option cards');
     await page.locator('#manage-visibility').click();
@@ -262,10 +275,12 @@ async function main() {
     assert.equal(await page.evaluate(() => document.activeElement.className.replace(' active', '') + '|' + document.activeElement.parentNode.id), 'group-button|groups', 'Arrange groups lands on the first real group');
     await page.keyboard.press('Escape'); assert.equal(await page.evaluate(() => document.getElementById('select-bar').contains(document.activeElement)), true, 'First Back goes to the actions bar');
     await page.keyboard.press('Escape'); assert.equal(await page.locator('#select-bar').isVisible(), false, 'Second Back leaves select mode');
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#manage-groups-button').click();
     await page.locator('#organize-channels').focus(); await page.keyboard.press('Enter'); await page.waitForTimeout(300);
     assert.equal(await page.evaluate(() => document.activeElement.classList.contains('channel-button')), true, 'Arrange channels lands on the channels');
     assert.equal(await page.locator('#select-bar').isVisible(), true);
+    await pointer();
     await page.locator('#groups [data-group="G2"]').click();
     await focusChannelNamed('Two 3'); await page.keyboard.press('Enter');
     await page.locator('#select-hide').click();
@@ -279,13 +294,16 @@ async function main() {
     await page.keyboard.press('Escape'); await page.locator('#edit-discard').click();
     assert.equal(await page.locator('#select-bar').isVisible(), false);
     assert.equal((await channelNames()).includes('Two 3') && (await channelNames()).includes('Two 4'), true, 'Discard brings both back');
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#manage-groups-button').click();
     await page.locator('#reset-customization').click(); await page.locator('#reset-confirm-yes').click();
     await page.locator('#close-group-manager').click(); await page.keyboard.press('Escape');
+    await pointer();
     await page.locator('#groups [data-group="G2"]').click();
     assert.deepEqual((await channelNames()).slice(0, 3), ['Two 0', 'Two 1', 'Two 2'], 'Reset restores provider order and names');
     assert.equal(await page.locator('#channels .channel-button').count(), 10);
     await page.waitForTimeout(300);
+    await pointer();
     await page.locator('#setup-button').click();
     // Delete asks first, then removes the source, catalogue and preferences.
     await page.locator('#clear-sources').click(); await page.locator('#source-confirm-yes').click();
@@ -296,6 +314,7 @@ async function main() {
 
     // Xtream login builds the get.php link; the password never appears on screen.
     await page.evaluate(() => localStorage.removeItem('test-extra'));
+    await pointer();
     await page.locator('#setup-button').click();
     await page.locator('[data-add-mode="xtream"]').click();
     await page.locator('#xtream-server').fill('server.invalid:8080');
@@ -309,6 +328,7 @@ async function main() {
 
     // Movie details: one provider request when opened, cached, cancelled on close.
     await page.evaluate(() => { window.__fetches = []; });
+    await pointer();
     await page.locator('.primary-button[data-section="movies"]').click();
     await page.locator('#movie-grid .movie-card').first().click();
     await page.waitForFunction(() => /Provider plot/.test(document.getElementById('details-description').textContent));
@@ -337,6 +357,9 @@ async function main() {
     const savedRatings = () => page.evaluate(() => new Promise(resolve => { const open = indexedDB.open('lg-stream-ratings'); open.onsuccess = () => { const request = open.result.transaction('items').objectStore('items').getAll(); request.onsuccess = () => { open.result.close(); resolve(request.result); }; }; }));
     for (let wait = 0; wait < 30 && (await savedRatings()).filter(value => value[1] === '7.4').length < 2; wait++) await page.waitForTimeout(200);
     assert.equal((await savedRatings()).length, 2, 'Ratings are saved on the TV in IndexedDB');
+    // The remote's Back left the cards full-screen; the pointer brings the menus back.
+    await page.mouse.move(400, 400); await page.mouse.move(430, 420);
+    await pointer();
     await page.locator('#nav-settings').click();
     await page.locator('#settings-imdb').click();
     assert.equal(await active(), 'imdb-key', 'The IMDb panel opens on the key field');
@@ -356,6 +379,7 @@ async function main() {
     assert.match(await page.locator('#imdb-key').getAttribute('placeholder'), /محفوظ/, 'The field itself shows the key is saved');
     assert.equal((await page.locator('body').innerText()).includes('abc12345'), false, 'The key is never shown');
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+    await pointer();
     await page.locator('.primary-button[data-section="movies"]').click();
     await page.waitForFunction(() => Array.from(document.querySelectorAll('#movie-grid .card-rating.imdb')).filter(badge => badge.textContent === 'IMDb 8.7').length === 2);
     const omdbRequests = await page.evaluate(() => window.__fetches.filter(url => url.startsWith('https://www.omdbapi.com/')).map(url => new URL(url).searchParams.get('t')));
@@ -367,6 +391,7 @@ async function main() {
     assert.equal(await page.evaluate(() => window.__fetches.length), lookups, 'Details reuse the saved ratings');
     await page.keyboard.press('Escape');
     // The owner chooses which rating shows: IMDb only hides the provider rating.
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#settings-imdb').click();
     await page.locator('[data-rating-source="imdb"]').click();
     assert.equal(await page.locator('[data-rating-source="imdb"]').getAttribute('aria-pressed'), 'true');
@@ -376,10 +401,12 @@ async function main() {
     await page.locator('#movie-grid .movie-card').first().click();
     assert.doesNotMatch(await page.locator('#details-rating').innerText(), /7\.4/, 'Details hide the provider rating too');
     await page.keyboard.press('Escape');
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#settings-imdb').click();
     await page.locator('[data-rating-source="off"]').click();
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
     assert.equal(await page.locator('#movie-grid .card-rating').count(), 0, 'No badges when ratings are off');
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#settings-imdb').click();
     await page.locator('[data-rating-source="both"]').click();
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
@@ -388,6 +415,7 @@ async function main() {
     assert.equal(await page.locator('#sort-menu [data-sort="rating"]').isDisabled(), false, 'Rating sort is available');
     await page.locator('#sort-menu [data-sort="rating"]').click();
     assert.match(await page.locator('#sort-button').innerText(), /التقييم/);
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#settings-imdb').click();
     await page.locator('#imdb-remove').click();
     assert.equal(await page.evaluate(() => localStorage.getItem('lg-stream-omdb-key-v1')), null);
@@ -416,6 +444,7 @@ async function main() {
     assert.ok(await page.evaluate(() => window.__fetches.some(url => /api\.themoviedb\.org\/3\/movie\/603\?.*language=en-US/.test(url))));
     await page.keyboard.press('Escape');
     await page.evaluate(() => document.querySelector('[data-language="ar"]').click());
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#settings-imdb').click();
     await page.locator('[data-rating-source="both"]').click();
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
@@ -438,6 +467,7 @@ async function main() {
     await page.waitForFunction(() => window.__bridgeCalls.some(call => call.uri === 'luna://com.amjadoh.lgstream.service/stopWatch'));
     await page.evaluate(() => { delete document.hidden; });
     await page.keyboard.press('Escape');
+    await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#settings-imdb').click();
     await page.locator('#tmdb-remove').click();
     assert.equal(await page.evaluate(() => localStorage.getItem('lg-stream-tmdb-key-v1')), null);

@@ -22,6 +22,8 @@ async function main() {
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
     const page = await context.newPage();
+    // Pointer use unfolds the full-screen cards (the remote folds them).
+    const pointer = async () => { await page.mouse.move(400, 400); await page.mouse.move(430, 420); };
     page.setDefaultTimeout(5000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -77,6 +79,7 @@ async function main() {
     });
     await page.goto('http://127.0.0.1:4173');
     await page.locator('#launch-splash').waitFor({ state: 'detached' });
+    await pointer();
     await page.locator('#setup-button').click();
     await page.locator('#playlist-url').fill('https://provider.invalid/get.php?username=user&password=pass&type=m3u_plus');
     await page.locator('#load-playlist').click();
@@ -84,6 +87,7 @@ async function main() {
     const chooseSeries = async () => {
       await page.locator('#groups .group-button').first().focus();
       await page.keyboard.press('ArrowLeft');
+      await pointer();
       await page.locator('.primary-button[data-section="series"]').click();
     };
     await chooseSeries();
@@ -95,6 +99,7 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('#groups [data-group="Drama"]'), null, { timeout: 15000 });
     assert.deepEqual(await page.locator('#groups [data-group]').evaluateAll(nodes => nodes.map(node => node.dataset.group).filter(Boolean)), ['Drama', 'Comedy', 'أخرى']);
     assert.deepEqual(await page.evaluate(() => window.__api.slice().sort()), ['get_series', 'get_series_categories']);
+    await pointer();
     await page.locator('#groups [data-group="Drama"]').click();
     assert.equal(await page.locator('#movie-grid .movie-card').count(), 1);
     assert.match(await page.locator('#movie-grid').innerText(), /Alpha/);
@@ -226,7 +231,11 @@ async function main() {
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#series-panel').isVisible(), false);
     assert.equal(await page.evaluate(() => document.activeElement.classList.contains('movie-card')), true, 'Back from the page returns to the series card');
+    assert.equal(await page.evaluate(() => document.body.classList.contains('grid-full')), true, 'Remote focus on the cards folds the groups away');
+    await page.mouse.move(400, 400); await page.mouse.move(420, 410);
+    assert.equal(await page.evaluate(() => document.body.classList.contains('grid-full')), false, 'Moving the pointer brings the groups back');
     // A long season fills the page as a grid: down/up move a whole row.
+    await pointer();
     await page.locator('#groups [data-group="Comedy"]').click();
     await page.locator('#movie-grid .movie-card', { hasText: 'Delta' }).click();
     await page.locator('#series-panel').waitFor({ state: 'visible' });
@@ -357,6 +366,7 @@ async function main() {
     // A movie stopped part way asks too; Back on the question returns to its details.
     await page.locator('#groups .group-button').first().focus();
     await page.keyboard.press('ArrowLeft');
+    await pointer();
     await page.locator('.primary-button[data-section="movies"]').click();
     await page.locator('#movie-grid .movie-card').first().click();
     await page.locator('#details-play').click();
@@ -385,6 +395,8 @@ async function main() {
     await page.evaluate(() => window.__setMedia(900, 5400));
     await page.keyboard.press('Escape'); if (await page.locator('video').count()) await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('video'));
+    await page.mouse.move(400, 400); await page.mouse.move(430, 420);
+    await pointer();
     await page.locator('#nav-mylist').click();
     await page.locator('#mylist-panel').waitFor({ state: 'visible' });
     assert.equal((await rows())[0], 'continue');
@@ -396,6 +408,7 @@ async function main() {
     assert.equal(await page.locator('#mylist-panel').isVisible(), false);
     assert.equal(await page.evaluate(() => document.activeElement.id), 'nav-mylist');
 
+    await pointer();
     await page.locator('.primary-button[data-section="movies"]').click();
     await page.locator('#movie-grid .movie-card').first().click();
     assert.equal(await page.locator('#details-mylist').innerText(), 'أضف إلى قائمتي');
@@ -403,6 +416,9 @@ async function main() {
     assert.equal(await page.locator('#details-mylist').innerText(), 'في قائمتي ✓');
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#movie-grid .movie-card').first().locator('.mylist-mark').count(), 1, 'Listed cards carry the bookmark');
+    // The remote's Back left the cards full-screen; the pointer brings the menus back.
+    await page.mouse.move(400, 400); await page.mouse.move(430, 420);
+    await pointer();
     await page.locator('.primary-button[data-section="series"]').click();
     const seriesCard = page.locator('#movie-grid .movie-card').first(); const seriesName = (await seriesCard.innerText()).trim();
     await seriesCard.focus(); await blue();
@@ -415,6 +431,7 @@ async function main() {
     assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('lg-stream-my-list-v1'))).items.map(item => item.k.charAt(0)), ['s', 'm'], 'Newest first; keys only');
     assert.equal(await page.evaluate(() => /https?:|\/\//.test(localStorage.getItem('lg-stream-my-list-v1'))), false, 'No links stored');
 
+    await pointer();
     await page.locator('#nav-mylist').click();
     assert.deepEqual(await rows(), ['continue', 'movies', 'series']);
     await page.screenshot({ path: path.join(root, 'test-results', 'ui-mylist.png') });

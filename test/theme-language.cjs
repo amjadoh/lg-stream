@@ -184,7 +184,7 @@ async function main() {
     const rail=await nav.evaluateAll(nodes=>nodes.map(n=>{const r=n.getBoundingClientRect();return{x:r.x,y:r.y}}));assert.ok(rail.every((r,i)=>!i||(Math.abs(r.x-rail[0].x)<1&&r.y>rail[i-1].y)),'Cinema navigation is physically a vertical left rail');
     await page.locator('.primary-button[data-section="movies"]').click();
     const cards=page.locator('#movie-grid .movie-card');assert.equal(await cards.count(),5);await cards.first().focus();
-    const firstX=(await cards.first().boundingBox()).x;await page.keyboard.press('ArrowRight');assert.equal(await page.evaluate(()=>document.activeElement.dataset.index),await cards.nth(1).getAttribute('data-index'));assert.ok((await cards.nth(1).boundingBox()).x>firstX);
+    await page.keyboard.press('ArrowRight');assert.equal(await page.evaluate(()=>document.activeElement.dataset.index),await cards.nth(1).getAttribute('data-index'));assert.ok((await cards.nth(1).boundingBox()).x>(await cards.first().boundingBox()).x,'English cards run left to right');
     await page.keyboard.press('ArrowLeft');await page.keyboard.press('ArrowLeft');assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('group-button')),true,'English left edge goes to physically left groups');
     for(const section of ['movies','series']){
       await page.locator('.primary-button[data-section="'+section+'"]').click();

@@ -30,7 +30,8 @@
   // Year, rating and A-Z can be reversed: a second press on the active one flips it.
   var sortReverse = false; var REVERSIBLE_SORTS = ['alpha', 'year', 'rating'];
   var contentWindowStart = 0;
-  var contentWindowSize = 24;
+  // Movie and series cards: posters only, GRID_COLS per row (style.css matches).
+  var GRID_COLS = 7; var contentWindowSize = GRID_COLS * 6;
   var channelWindowStart = 0;
   var channelWindowSize = 40;
   var groupWindowStart = 0;
@@ -315,7 +316,7 @@
     if (ratingSource === 'off') fields.rating = false;
     sortAvailability = { key: key, fields: fields }; return fields;
   }
-  function contentMaxStart(length) { return Math.max(0, Math.ceil(Math.max(0, length - contentWindowSize) / 4) * 4); }
+  function contentMaxStart(length) { return Math.max(0, Math.ceil(Math.max(0, length - contentWindowSize) / GRID_COLS) * GRID_COLS); }
   function setPrimary(open) {
     document.querySelector('.library-panel').classList.toggle('primary-open', open); applyPictureFit();
   }
@@ -861,12 +862,32 @@
     });
     schedulePosterCheck(); scheduleRatingFill();
   }
+  // While the focus is on the movie or series page, the header, tabs and
+  // groups fold away so the posters use the whole screen; any focus outside
+  // (Back, the groups side, a header key) brings them back. The folded parts
+  // stay focusable (clipped, not display:none) so focus can always leave.
+  // Only the remote's keys fold them: with the pointer the groups stay in view.
+  var pointerInput = false;
+  document.addEventListener('keydown', function () { pointerInput = false; }, true);
+  document.addEventListener('mousedown', function () { pointerInput = true; }, true);
+  var pointerAt = '';
+  document.addEventListener('mousemove', function (event) {
+    var at = event.screenX + ',' + event.screenY; if (at === pointerAt) return; pointerAt = at; pointerInput = true;
+    if (document.body.classList.contains('grid-full')) { document.body.classList.remove('grid-full'); $('movie-focus').textContent = ''; }
+  }, true);
+  document.addEventListener('focusin', function (event) {
+    var full = !pointerInput && !watchMode && (activeSection === 'movies' || activeSection === 'series') && $('movie-browser').contains(event.target);
+    if (document.body.classList.contains('grid-full') === full) return;
+    document.body.classList.toggle('grid-full', full);
+    if (!full) $('movie-focus').textContent = '';
+    if (full && event.target.classList.contains('movie-card')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
   function movieCard(index) {
       var card = document.createElement('button'); card.type = 'button'; card.className = 'movie-card'; card.dataset.index = index;
       var details = sources[index] || {};
       if (details.poster) { var poster = document.createElement('img'); poster.className = 'movie-poster'; poster.alt = ''; poster.decoding = 'async'; poster.dataset.src = details.poster; poster.addEventListener('error', function () { this.remove(); }); card.appendChild(poster); }
-      var name = document.createElement('span'); LGI18n.provider(name, activeSection === 'series' ? details.group || details.name : details.name, activeSection === 'movies' ? 'فيلم' : 'مسلسل'); card.appendChild(name);
-      card.addEventListener('focus', function (event) { selected = Number(event.currentTarget.dataset.index); saveViewState(false); event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
+      var name = document.createElement('span'); name.className = 'card-title'; LGI18n.provider(name, activeSection === 'series' ? details.group || details.name : details.name, activeSection === 'movies' ? 'فيلم' : 'مسلسل'); card.appendChild(name);
+      card.addEventListener('focus', function (event) { selected = Number(event.currentTarget.dataset.index); saveViewState(false); $('movie-focus').textContent = name.textContent; event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
       card.addEventListener('click', function () { if (activeSection === 'series') openSeries(index); else openDetails(index); });
       if (activeSection === 'movies') applyCardRating(card, index);
       if (myList.length) markCard(card, index);
@@ -2189,7 +2210,7 @@
     }
     if (activeSection !== 'movies' && activeSection !== 'series') { focusChannel(selected); return; }
     var indexes = visibleIndexes(); var position = indexes.indexOf(selected);
-    if (position >= 0 && (position < contentWindowStart || position >= contentWindowStart + contentWindowSize)) contentWindowStart = Math.floor(Math.max(0, position - 4) / 4) * 4;
+    if (position >= 0 && (position < contentWindowStart || position >= contentWindowStart + contentWindowSize)) contentWindowStart = Math.floor(Math.max(0, position - GRID_COLS) / GRID_COLS) * GRID_COLS;
     renderChannels();
     var card = $('movie-grid').querySelector('[data-index="' + selected + '"]') || $('movie-grid').querySelector('.movie-card');
     if (card) card.focus(); else { var group = $('groups').querySelector('.group-button.active'); if (group) group.focus(); }
@@ -2203,13 +2224,13 @@
     if ((activeSection !== 'movies' && activeSection !== 'series') || !document.activeElement.classList.contains('movie-card')) return false;
     var indexes = visibleIndexes(); var position = indexes.indexOf(selected);
     if (position < 0) return true;
-    if (step === -4 && position < 4) { $('sort-button').focus(); return true; }
-    if (step === 4 && Math.floor(position / 4) === Math.floor((indexes.length - 1) / 4)) return true;
-    if (step === -1 && position % 4 === 0) {
+    if (step === -GRID_COLS && position < GRID_COLS) { $('sort-button').focus(); return true; }
+    if (step === GRID_COLS && Math.floor(position / GRID_COLS) === Math.floor((indexes.length - 1) / GRID_COLS)) return true;
+    if (step === -1 && position % GRID_COLS === 0) {
       if (document.documentElement.dir === 'ltr') { var leftGroup = $('groups').querySelector('.group-button.active'); if (leftGroup) leftGroup.focus(); }
       return true;
     }
-    if (step === 1 && (position % 4 === 3 || position === indexes.length - 1)) {
+    if (step === 1 && (position % GRID_COLS === GRID_COLS - 1 || position === indexes.length - 1)) {
       if (document.documentElement.dir !== 'ltr') { var group = $('groups').querySelector('.group-button.active'); if (group) group.focus(); }
       return true;
     }
@@ -2218,8 +2239,8 @@
     if (next < contentWindowStart || next >= contentWindowStart + contentWindowSize) {
       // Keep two rows past the focused one in the direction of travel, so the
       // grid changes every third press instead of on every press (measured on the TV).
-      var rowStart = Math.floor(next / 4) * 4;
-      contentWindowStart = Math.max(0, step > 0 ? rowStart - (contentWindowSize - 12) : rowStart - 8);
+      var rowStart = Math.floor(next / GRID_COLS) * GRID_COLS;
+      contentWindowStart = Math.max(0, step > 0 ? rowStart - (contentWindowSize - 3 * GRID_COLS) : rowStart - 2 * GRID_COLS);
       contentWindowStart = Math.min(contentMaxStart(indexes.length), contentWindowStart); renderMovieWindow();
     }
     var card = $('movie-grid').querySelector('[data-index="' + indexes[next] + '"]'); if (card) card.focus(); markGridMove(); return true;
@@ -3203,8 +3224,8 @@
   $('movie-browser').addEventListener('wheel', function (event) {
     if (activeSection !== 'movies' && activeSection !== 'series') return;
     var browser = $('movie-browser'); var indexes = visibleIndexes(); var next = contentWindowStart;
-    if (event.deltaY > 0 && browser.scrollTop + browser.clientHeight >= browser.scrollHeight - 12) next = Math.min(contentMaxStart(indexes.length), contentWindowStart + 12);
-    if (event.deltaY < 0 && browser.scrollTop <= 12) next = Math.max(0, contentWindowStart - 12);
+    if (event.deltaY > 0 && browser.scrollTop + browser.clientHeight >= browser.scrollHeight - 12) next = Math.min(contentMaxStart(indexes.length), contentWindowStart + 3 * GRID_COLS);
+    if (event.deltaY < 0 && browser.scrollTop <= 12) next = Math.max(0, contentWindowStart - 3 * GRID_COLS);
     if (next === contentWindowStart) return;
     contentWindowStart = next; selected = indexes[event.deltaY > 0 ? next : Math.min(indexes.length - 1, next + contentWindowSize - 1)] || selected; renderMovieWindow(); browser.scrollTop = event.deltaY > 0 ? 0 : browser.scrollHeight;
     var card = $('movie-grid').querySelector('[data-index="' + selected + '"]'); if (card) card.focus(); saveViewState(false); event.preventDefault();
@@ -4154,7 +4175,7 @@
     // Up stops at the sort button above movie/series cards; Back or the groups side leaves them.
     if (key === 'ArrowUp' && document.activeElement === $('sort-button') && (activeSection === 'movies' || activeSection === 'series')) { event.preventDefault(); return; }
     if (event.repeat && gridMovePending && /^Arrow/.test(key) && document.activeElement.classList.contains('movie-card') && document.activeElement.parentNode === $('movie-grid')) { event.preventDefault(); return; }
-    if ((key === 'ArrowDown' && (moveChannelWindow(1) || moveContentWindow(4) || moveGroupFocus(1))) || (key === 'ArrowUp' && (moveChannelWindow(-1) || moveContentWindow(-4) || moveGroupFocus(-1)))) { event.preventDefault(); return; }
+    if ((key === 'ArrowDown' && (moveChannelWindow(1) || moveContentWindow(GRID_COLS) || moveGroupFocus(1))) || (key === 'ArrowUp' && (moveChannelWindow(-1) || moveContentWindow(-GRID_COLS) || moveGroupFocus(-1)))) { event.preventDefault(); return; }
     if (watchMode && !$('media-controls').hidden && key === 'Enter' && $('media-controls').contains(document.activeElement)) {
       if (event.repeat && (document.activeElement.id === 'audio-language' || document.activeElement.id === 'subtitle-language' || document.activeElement.id === 'media-display')) event.preventDefault();
       return;

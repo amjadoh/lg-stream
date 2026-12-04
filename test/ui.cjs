@@ -715,23 +715,22 @@ async function main() {
     assert.equal(await page.locator('#details-panel').isVisible(), true);
     await page.locator('#close-details').click();
     await page.locator('#groups [data-group="أفلام VOD"]').click();
-    assert.equal(await page.locator('#movie-grid .movie-card').count(), 24);
-    assert.equal(await page.locator('#movie-grid .movie-poster').count(), 24);
+    assert.equal(await page.locator('#movie-grid .movie-card').count(), 42);
+    assert.equal(await page.locator('#movie-grid .movie-poster').count(), 42);
     await page.waitForFunction(() => document.querySelectorAll('#movie-grid .movie-poster[src]').length > 0);
     const assignedPosters = await page.locator('#movie-grid .movie-poster[src]').count();
-    assert.ok(assignedPosters > 0 && assignedPosters < 24, 'Only posters inside the visible viewport receive a source');
+    assert.ok(assignedPosters > 0 && assignedPosters < 42, 'Only posters inside the visible viewport receive a source');
     assert.equal(await page.locator('#movie-paging').count(), 0, 'VOD scrolls without previous/next controls');
+    // 42 movies fit one window of 7 x 6 cards: the virtual window and the wheel
+    // over longer lists are covered in navigation-regressions.cjs.
     await page.locator('#movie-grid .movie-card').last().focus();
     await page.keyboard.press('ArrowDown');
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '91', 'The virtual VOD window advances continuously with the remote');
-    await page.locator('#groups [data-group="أفلام VOD"]').click();
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '105', 'ArrowDown on the last row stays on the last card');
     await page.locator('#movie-browser').evaluate(browser => { browser.scrollTop = browser.scrollHeight; browser.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true })); });
-    assert.equal(await page.locator('#movie-grid .movie-card').first().getAttribute('data-index'), '76', 'Magic Remote wheel advances the virtual VOD window');
-    assert.equal(await page.evaluate(() => document.activeElement.classList.contains('movie-card')), true, 'Wheel keeps focus inside the VOD cards');
-    await page.locator('#movie-browser').evaluate(browser => { browser.scrollTop = browser.scrollHeight; browser.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true })); });
-    await page.locator('#movie-grid [data-index="102"]').focus();
+    assert.equal(await page.locator('#movie-grid .movie-card').first().getAttribute('data-index'), '64', 'The wheel does not move a list that fits one window');
+    await page.locator('#movie-grid [data-index="98"]').focus();
     await page.keyboard.press('ArrowDown');
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '105', 'ArrowDown reaches the final partial VOD row');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.index), '105', 'ArrowDown reaches the final VOD row');
     await page.locator('#sort-button').click();
     assert.equal(await page.locator('#sort-menu [data-sort="year"]').isDisabled(), false);
     await page.locator('#sort-menu [data-sort="year"]').click();
