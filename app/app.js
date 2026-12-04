@@ -627,7 +627,7 @@
     var state = readViewState(revision);
     activeSection = state && ['tv', 'movies', 'series', 'favorites'].indexOf(state.section) >= 0 ? state.section : 'tv';
     if (state && Array.isArray(state.favorites)) state.favorites.forEach(function (index) { if (sources[index]) favorites[index] = true; });
-    nativeCount = sources.length; reconcileFavoriteSnapshot(); attachGuests();
+    nativeCount = sources.length; reconcileFavoriteSnapshot(); attachGuests(); scheduleQualityPrefetch(30000);
     activeCategory = state && categories.some(function (item) { return item[0] === state.category; }) ? state.category : 'all';
     categoryPositions = {};
     var groups = sectionIndex().groups;
@@ -740,7 +740,7 @@
     activeSection = state.section; contentSort = state.sort; favorites = {}; favoritesRevision += 1;
     var favoriteUrls = {}; state.favoriteUrls.forEach(function (url) { favoriteUrls[url] = true; });
     sources.forEach(function (entry, index) { if (entry.guest || favoriteUrls[entry.url]) favorites[index] = true; });
-    reconcileFavoriteSnapshot();
+    reconcileFavoriteSnapshot(); scheduleQualityPrefetch(30000);
     activeGroup = state.group; selected = Math.max(0, sources.findIndex(function (entry) { return entry.url === state.selectedUrl; }));
     contentWindowStart = state.contentWindowStart; channelWindowStart = state.channelWindowStart; renderPrimary(); renderGroups(); renderChannels(); saveViewState(state.detailsOpen);
     if (shouldFocus === false || document.hidden || unloading || !setup.hidden || !searchPanel.hidden || !myListPanel.hidden || !speedPanel.hidden || !diagnostics.hidden || !$('group-manager').hidden || extraDialog()) return;
@@ -1493,11 +1493,11 @@
       tmdbKey = key; $('tmdb-key').value = ''; detailsCache.forEach(function (item) { item.tmdb = undefined; });
       try { localStorage.setItem(TMDB_KEY_STORE, key); LGI18n.text($('imdb-status'), 'تم الحفظ. تقييم TMDB ووصفه يظهران في الأفلام عند توفرهما.'); }
       catch (_) { LGI18n.text($('imdb-status'), 'يعمل لهذه الجلسة فقط؛ تعذر الحفظ.'); }
-      renderImdbSettings(); scheduleTmdbPrefetch(30000); $('close-imdb').focus();
+      renderImdbSettings(); scheduleTmdbPrefetch(30000); scheduleQualityPrefetch(30000); $('close-imdb').focus();
     });
   }
   function removeTmdbKey() {
-    stopAllPrefetch(); schedulePrefetch(30000);
+    stopAllPrefetch(); schedulePrefetch(30000); scheduleQualityPrefetch(30000);
     tmdbKey = ''; detailsCache.forEach(function (item) { item.tmdb = undefined; }); try { localStorage.removeItem(TMDB_KEY_STORE); } catch (_) {}
     LGI18n.text($('imdb-status'), 'حُذف المفتاح من هذا التلفزيون.'); renderImdbSettings(); $('tmdb-key').focus();
   }
@@ -1518,11 +1518,11 @@
       omdbKey = key; $('imdb-key').value = ''; detailsCache.forEach(function (item) { item.imdb = undefined; });
       try { localStorage.setItem(OMDB_KEY_STORE, key); LGI18n.text($('imdb-status'), 'تم الحفظ. تقييم IMDb يظهر في تفاصيل الأفلام.'); }
       catch (_) { LGI18n.text($('imdb-status'), 'يعمل لهذه الجلسة فقط؛ تعذر الحفظ.'); }
-      renderImdbSettings(); schedulePrefetch(30000); $('close-imdb').focus();
+      renderImdbSettings(); schedulePrefetch(30000); scheduleQualityPrefetch(30000); $('close-imdb').focus();
     });
   }
   function removeImdbKey() {
-    stopAllPrefetch(); scheduleTmdbPrefetch(30000);
+    stopAllPrefetch(); scheduleTmdbPrefetch(30000); scheduleQualityPrefetch(30000);
     omdbKey = ''; detailsCache.forEach(function (item) { item.imdb = undefined; }); try { localStorage.removeItem(OMDB_KEY_STORE); } catch (_) {}
     LGI18n.text($('imdb-status'), 'حُذف المفتاح من هذا التلفزيون.'); renderImdbSettings(); $('imdb-key').focus();
   }
