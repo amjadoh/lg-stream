@@ -32,6 +32,9 @@ async function main() {
       proto.load = function () {};
       proto.play = function () { queueMicrotask(() => { if (this.isConnected) this.dispatchEvent(new Event('playing')); }); return Promise.resolve(); };
       proto.pause = function () {};
+      // Record the stream link instead of requesting it.
+      window.__srcs = [];
+      Object.defineProperty(proto, 'src', { configurable: true, get() { return this.getAttribute('data-test-src') || ''; }, set(value) { window.__srcs.push(String(value)); this.setAttribute('data-test-src', String(value)); } });
       window.__playlistRequests = 0;
       // Each provider has its own channels; the same stream ids on purpose.
       window.fetch = async url => {
@@ -122,6 +125,43 @@ async function main() {
     assert.equal((await names())[0].trim(), 'Bx0');
     assert.equal(await favoriteOf(0), 'true');
 
+    // Favorites gather both providers' live favorites: B's own, then A's (a guest), each tagged with its provider.
+    await page.locator('.primary-button[data-section="favorites"]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#channels .channel-button').length === 2);
+    assert.deepEqual((await names()).map(name => name.trim()), ['Bx0', 'Ax1'], 'Favorites list both providers');
+    assert.deepEqual((await page.locator('#channels .provider-tag').allTextContents()).map(name => name.trim()), ['مصدر 2', 'المصدر الرئيسي']);
+    await page.locator('#channels .channel-button').nth(1).click();
+    await page.waitForFunction(() => window.__srcs.length > 0);
+    assert.match(await page.evaluate(() => window.__srcs[window.__srcs.length - 1]), /provider-a\.example\.test\/live\/u\/p\/101/, "A guest plays with its own provider's link");
+    await page.keyboard.press('Escape'); if (await page.locator('video').count()) await page.keyboard.press('Escape');
+    await page.mouse.move(400, 400); await page.mouse.move(430, 420);
+    // Up/Down in fullscreen moves between the two providers' channels.
+    await page.locator('#channels .channel-button').first().click();
+    await page.locator('#display-fullscreen').click();
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(() => /provider-a/.test(window.__srcs[window.__srcs.length - 1]));
+    await page.keyboard.press('ArrowUp');
+    await page.waitForFunction(() => /provider-b/.test(window.__srcs[window.__srcs.length - 1]));
+    await page.keyboard.press('Escape'); if (await page.locator('video').count()) await page.keyboard.press('Escape');
+    // Live sections and search stay with the active provider only.
+    await page.locator('.primary-button[data-section="tv"]').click();
+    assert.equal(await page.locator('#channels .channel-button').count(), 6, 'Guests appear only in Favorites');
+    // Removing the guest here removes it from A as well.
+    await page.locator('.primary-button[data-section="favorites"]').click();
+    await page.locator('#channels [data-favorite-index]').nth(1).click();
+    await page.waitForFunction(() => document.querySelectorAll('#channels .channel-button').length === 1);
+    await openTab('المصدر الرئيسي');
+    await page.locator('#toggle-source').click();
+    await page.waitForFunction(() => document.querySelector('#channels .channel-label') && /Ax/.test(document.querySelector('#channels .channel-label').textContent));
+    await page.locator('#close-setup').click();
+    await page.locator('.primary-button[data-section="tv"]').click();
+    assert.equal(await favoriteOf(1), 'false', "A guest removed while B was active is no longer A's favorite");
+    await page.locator('#channels [data-favorite-index="1"]').click();
+    await openTab('مصدر 2');
+    await page.locator('#toggle-source').click();
+    await page.waitForFunction(() => { const label = document.querySelector('#channels .channel-label'); return !!label && /Bx/.test(label.textContent); });
+    await page.locator('#close-setup').click();
+
     // At most three providers.
     await addLink('c');
     await page.waitForFunction(() => document.getElementById('setup-panel').hidden);
@@ -165,7 +205,7 @@ async function main() {
 
     assert.deepEqual(errors, []);
     assert.equal(unexpectedRequests, 0);
-    console.log('Multi-provider: upgrade from 0.10.x, add beside, tabs, on/off switching from saved lists, separate favorites, restart, limit of three, delete active and inactive passed. Synthetic only.');
+    console.log('Multi-provider: upgrade from 0.10.x, add beside, tabs, on/off switching from saved lists, separate favorites, favorites across providers with Up/Down between them, restart, limit of three, delete active and inactive passed. Synthetic only.');
   } finally {
     if (browser) await browser.close();
     preview.kill();
