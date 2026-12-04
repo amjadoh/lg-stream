@@ -777,6 +777,52 @@
     };
     return details.plot || details.rating || details.year || details.genre || details.minutes || details.director || details.cast ? details : null;
   }
+  // Picture and sound of one movie from the provider reply (get_vod_info):
+  // height * 8 + flags (1 HDR, 2 Dolby Vision, 4 Atmos). 0 when the reply has none.
+  var QUALITY_HDR = 1, QUALITY_DV = 2, QUALITY_ATMOS = 4;
+  function vodQuality(reply) {
+    var info = reply && typeof reply === 'object' && reply.info && typeof reply.info === 'object' ? reply.info : null;
+    var video = info && info.video && typeof info.video === 'object' ? info.video : null;
+    var audio = info && info.audio && typeof info.audio === 'object' ? info.audio : null;
+    if (!video && !audio) return 0;
+    var width = video ? Number(video.width) || 0 : 0; var height = video ? Number(video.height) || 0 : 0;
+    // Wide films (e.g. 3840x1600) count by width.
+    if (width >= 3200 && height < 2000) height = 2160; else if (width >= 1800 && height < 1000) height = 1080; else if (width >= 1200 && height < 700) height = 720;
+    height = Math.max(0, Math.min(4320, Math.round(height)));
+    var flags = 0; var text = function (value) { return typeof value === 'string' ? value.toLowerCase() : ''; };
+    var transfer = video ? text(video.color_transfer) : '';
+    if (transfer === 'smpte2084' || transfer === 'arib-std-b67') flags |= QUALITY_HDR;
+    var tag = video ? text(video.codec_tag_string) : '';
+    var side = video && Array.isArray(video.side_data_list) ? JSON.stringify(video.side_data_list).toLowerCase() : '';
+    if (tag === 'dvh1' || tag === 'dvhe' || tag === 'dav1' || side.indexOf('dovi') >= 0 || side.indexOf('dolby vision') >= 0) flags |= QUALITY_DV;
+    if (audio && (text(audio.profile).indexOf('atmos') >= 0 || text(audio.codec_long_name).indexOf('atmos') >= 0)) flags |= QUALITY_ATMOS;
+    return height * 8 + flags;
+  }
+  // The same code from marks in the provider title (4K, HDR, DV, Atmos); 0 when none.
+  function titleQuality(name) {
+    var text = String(name || ''); var height = 0; var flags = 0;
+    if (/(?:^|[^a-z0-9])(?:4k|uhd|2160p?)(?![a-z0-9])/i.test(text)) height = 2160;
+    else if (/(?:^|[^a-z0-9])(?:fhd|1080p?)(?![a-z0-9])/i.test(text)) height = 1080;
+    else if (/(?:^|[^a-z0-9])720p?(?![a-z0-9])/i.test(text)) height = 720;
+    if (/(?:^|[^a-z0-9])hdr(?:10\+?)?(?![a-z0-9])/i.test(text)) flags |= QUALITY_HDR;
+    if (/(?:^|[^a-z0-9])(?:dv|dovi|dolby[ ._-]?vision)(?![a-z0-9])/i.test(text)) flags |= QUALITY_DV;
+    if (/(?:^|[^a-z0-9])atmos(?![a-z0-9])/i.test(text)) flags |= QUALITY_ATMOS;
+    return height * 8 + flags;
+  }
+  // Sort score: 4K first; within it HDR, then Dolby Vision/Atmos; then 1080, 720, the rest.
+  function qualityScore(code) {
+    if (!code) return null;
+    var height = Math.floor(code / 8); var flags = code % 8;
+    var base = height >= 2000 ? 3 : height >= 1000 ? 2 : height >= 700 ? 1 : 0;
+    return base * 4 + (flags & QUALITY_HDR ? 2 : 0) + (flags & (QUALITY_DV | QUALITY_ATMOS) ? 1 : 0);
+  }
+  function qualityTags(code) {
+    if (!code) return [];
+    var height = Math.floor(code / 8); var flags = code % 8; var tags = [];
+    if (height >= 2000) tags.push('4K'); else if (height >= 1000) tags.push('FHD');
+    if (flags & QUALITY_HDR) tags.push('HDR'); if (flags & QUALITY_DV) tags.push('DV'); if (flags & QUALITY_ATMOS) tags.push('Atmos');
+    return tags;
+  }
   // OMDb (IMDb rating) — only with a key the owner created and typed on the TV.
   function validOmdbKey(key) { return /^[A-Za-z0-9]{6,20}$/.test(String(key || '').trim()); }
   // Provider titles carry language tags, quality marks and years; OMDb needs the plain title.
@@ -1023,5 +1069,5 @@
       return validateSource(link.href);
     } catch (_) { return null; }
   }
-  return { episodeNumbers: episodeNumbers, seriesSeasons: seriesSeasons, xtreamApiUrl: xtreamApiUrl, seriesCatalog: seriesCatalog, seriesSectionIndex: seriesSectionIndex, seriesInfo: seriesInfo, tmdbTvSearchUrl: tmdbTvSearchUrl, tmdbTvResult: tmdbTvResult, tmdbTvVideosUrl: tmdbTvVideosUrl, episodeProgress: episodeProgress, entryKey: entryKey, providerSerial: providerSerial, titleYear: titleYear, sortedKeys: sortedKeys, hasSortedKey: hasSortedKey, newItemFlags: newItemFlags, moveBlock: moveBlock, buildDisplayOrder: buildDisplayOrder, xtreamPlaylistUrl: xtreamPlaylistUrl, vodInfoUrl: vodInfoUrl, vodDetails: vodDetails, validOmdbKey: validOmdbKey, omdbTitle: omdbTitle, omdbUrl: omdbUrl, omdbDetails: omdbDetails, omdbFailure: omdbFailure, validTmdbKey: validTmdbKey, tmdbUrl: tmdbUrl, tmdbArabicPlot: tmdbArabicPlot, tmdbTitle: tmdbTitle, tmdbSearchUrl: tmdbSearchUrl, tmdbPlot: tmdbPlot, tmdbMovie: tmdbMovie, tmdbSearchResult: tmdbSearchResult, tmdbVideosUrl: tmdbVideosUrl, tmdbTrailer: tmdbTrailer, youtubeId: youtubeId, youtubeVideoTarget: youtubeVideoTarget, nativeHlsPlaylist: nativeHlsPlaylist, nativeHlsSource: nativeHlsSource, groupCategory: groupCategory, channelCategory: channelCategory, validateSource: validateSource, qualityLabel: qualityLabel, buildSectionIndex: buildSectionIndex, orderedCatalogGroups: orderedCatalogGroups, groupDisplayNames: groupDisplayNames, arabicGroupName: arabicGroupName, arabicCatalogName: arabicCatalogName, compactChannelName: compactChannelName, channelTitle: channelTitle, pictureScale: pictureScale, searchCatalog: searchCatalog, youtubeSearchTarget: youtubeSearchTarget, createSwitchScheduler: createSwitchScheduler, createPlayer: createPlayer };
+  return { episodeNumbers: episodeNumbers, seriesSeasons: seriesSeasons, xtreamApiUrl: xtreamApiUrl, seriesCatalog: seriesCatalog, seriesSectionIndex: seriesSectionIndex, seriesInfo: seriesInfo, tmdbTvSearchUrl: tmdbTvSearchUrl, tmdbTvResult: tmdbTvResult, tmdbTvVideosUrl: tmdbTvVideosUrl, episodeProgress: episodeProgress, entryKey: entryKey, providerSerial: providerSerial, titleYear: titleYear, sortedKeys: sortedKeys, hasSortedKey: hasSortedKey, newItemFlags: newItemFlags, moveBlock: moveBlock, buildDisplayOrder: buildDisplayOrder, xtreamPlaylistUrl: xtreamPlaylistUrl, vodInfoUrl: vodInfoUrl, vodDetails: vodDetails, vodQuality: vodQuality, titleQuality: titleQuality, qualityScore: qualityScore, qualityTags: qualityTags, validOmdbKey: validOmdbKey, omdbTitle: omdbTitle, omdbUrl: omdbUrl, omdbDetails: omdbDetails, omdbFailure: omdbFailure, validTmdbKey: validTmdbKey, tmdbUrl: tmdbUrl, tmdbArabicPlot: tmdbArabicPlot, tmdbTitle: tmdbTitle, tmdbSearchUrl: tmdbSearchUrl, tmdbPlot: tmdbPlot, tmdbMovie: tmdbMovie, tmdbSearchResult: tmdbSearchResult, tmdbVideosUrl: tmdbVideosUrl, tmdbTrailer: tmdbTrailer, youtubeId: youtubeId, youtubeVideoTarget: youtubeVideoTarget, nativeHlsPlaylist: nativeHlsPlaylist, nativeHlsSource: nativeHlsSource, groupCategory: groupCategory, channelCategory: channelCategory, validateSource: validateSource, qualityLabel: qualityLabel, buildSectionIndex: buildSectionIndex, orderedCatalogGroups: orderedCatalogGroups, groupDisplayNames: groupDisplayNames, arabicGroupName: arabicGroupName, arabicCatalogName: arabicCatalogName, compactChannelName: compactChannelName, channelTitle: channelTitle, pictureScale: pictureScale, searchCatalog: searchCatalog, youtubeSearchTarget: youtubeSearchTarget, createSwitchScheduler: createSwitchScheduler, createPlayer: createPlayer };
 }));

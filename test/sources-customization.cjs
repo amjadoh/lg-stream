@@ -56,7 +56,8 @@ async function main() {
         if (String(url).includes('/player_api.php')) {
           window.__infoSignal = options && options.signal;
           if (window.__holdInfo) return new Promise(() => {});
-          return { ok: true, json: async () => ({ info: { plot: 'Provider plot for the film', rating: '7.4', genre: 'Drama', duration: '01:50:00', year: '2019', tmdb_id: '603' } }) };
+          const uhd = new URL(url).searchParams.get('vod_id') === '501';
+          return { ok: true, json: async () => ({ info: { plot: 'Provider plot for the film', rating: '7.4', genre: 'Drama', duration: '01:50:00', year: '2019', tmdb_id: '603', video: uhd ? { width: 3840, height: 2160, color_transfer: 'smpte2084' } : { width: 1920, height: 1080 }, audio: { codec_name: 'eac3' } } }) };
         }
         const lines = ['#EXTM3U'];
         const item = (section, group, id, title) => { lines.push('#EXTINF:-1 group-title="' + group + '",' + title); lines.push('https://media.invalid/' + section + '/user/pass/' + id + '.ts'); };
@@ -415,6 +416,15 @@ async function main() {
     assert.equal(await page.locator('#sort-menu [data-sort="rating"]').isDisabled(), false, 'Rating sort is available');
     await page.locator('#sort-menu [data-sort="rating"]').click();
     assert.match(await page.locator('#sort-button').innerText(), /التقييم/);
+    // Quality sort: the provider reply says Film B is 4K HDR, so it leads and carries the tag.
+    await page.waitForFunction(() => document.querySelectorAll('#movie-grid .movie-card .card-tag').length === 2, null, { timeout: 15000 });
+    await page.locator('#sort-button').click();
+    await page.locator('#sort-menu [data-sort="quality"]').click();
+    assert.match(await page.locator('#sort-button').innerText(), /الجودة/);
+    assert.equal(await page.locator('#movie-grid .movie-card').first().getAttribute('data-index') !== null, true);
+    assert.match(await page.locator('#movie-grid .movie-card').first().locator('.card-tag').innerText(), /4K · HDR/, 'The 4K HDR film comes first');
+    assert.match(await page.locator('#movie-grid .movie-card').nth(1).locator('.card-tag').innerText(), /FHD/);
+    assert.equal(await page.evaluate(() => /https?:/.test(JSON.stringify(localStorage))), false, 'No links saved by the quality lookup');
     await pointer();
     await page.locator('#nav-settings').click(); await page.locator('#settings-imdb').click();
     await page.locator('#imdb-remove').click();
@@ -474,7 +484,7 @@ async function main() {
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
 
     assert.deepEqual(errors, []);
-    console.log('Sources and customization: card focus, counts, new items first, rename, stop/activate, delete, Xtream login, provider movie details, card ratings, IMDb key, rating choice and rating sort, TMDB ratings by search, Arabic/English TMDB descriptions, official TMDB trailer in the YouTube app with the return watch, blue-key menu and legend, pointer hold, move, hide, channel rename, multi-select, group order, organizer and reset passed. Synthetic catalogue only.');
+    console.log('Sources and customization: card focus, counts, new items first, rename, stop/activate, delete, Xtream login, provider movie details, card ratings, IMDb key, rating choice and rating sort, quality sort from the provider reply, TMDB ratings by search, Arabic/English TMDB descriptions, official TMDB trailer in the YouTube app with the return watch, blue-key menu and legend, pointer hold, move, hide, channel rename, multi-select, group order, organizer and reset passed. Synthetic catalogue only.');
   } finally {
     if (browser) await browser.close();
     preview.kill();

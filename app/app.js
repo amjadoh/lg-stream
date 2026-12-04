@@ -358,7 +358,7 @@
   }
   function visibleIndexes() {
     if (watchChannels !== null) return watchChannels;
-    var cacheKey = [catalogViewRevision, activeSection === 'favorites' ? favoritesRevision : 0, activeSection, activeGroup, activeCategory, contentSort, sortReverse, contentSort === 'rating' ? sortRevision : 0].join('\u0001');
+    var cacheKey = [catalogViewRevision, activeSection === 'favorites' ? favoritesRevision : 0, activeSection, activeGroup, activeCategory, contentSort, sortReverse, contentSort === 'rating' || contentSort === 'quality' ? sortRevision : 0].join('\u0001');
     if (cacheKey === visibleCacheKey) return visibleCache;
     var ownSection = sectionIndex();
     var indexes = activeGroup === NEW_GROUP ? ownSection.fresh : activeGroup ? (ownSection.byGroup[activeGroup] || []) : ownSection.all;
@@ -394,6 +394,7 @@
     if (sort === 'year') return itemYear(index) || null;
     if (sort === 'rating') { var rating = bestRating(index); return rating ? Number(rating.value) || null : null; }
     if (sort === 'added') return Number(entry.added) || Date.parse(entry.added) || null;
+    if (sort === 'quality') { var score = api.qualityScore(itemQuality(index)); if (score === null) return null; var rated = bestRating(index); return score + (rated ? Math.min(10, Number(rated.value) || 0) / 11 : 0); }
     if (sort === 'newest') return entryKeys && entryKeys.length === sources.length ? api.providerSerial(entryKeys[index]) : null;
     return null;
   }
@@ -631,7 +632,7 @@
     categoryPositions = {};
     var groups = sectionIndex().groups;
     activeGroup = (state && (activeSection !== 'tv' || activeCategory === 'all' || state.filterVersion === 3) && (activeSection === 'favorites' && typeof state.favoriteGroup === 'string' ? (groups.indexOf(state.favoriteGroup) >= 0 ? state.favoriteGroup : '') : state.groupIndex >= 0 && groups[state.groupIndex] ? groups[state.groupIndex] : '')) || '';
-    contentSort = state && ['provider', 'newest', 'year', 'rating', 'added', 'alpha'].indexOf(state.sort) >= 0 ? state.sort : 'provider';
+    contentSort = state && ['provider', 'newest', 'year', 'rating', 'quality', 'added', 'alpha'].indexOf(state.sort) >= 0 ? state.sort : 'provider';
     sortReverse = !!(state && state.sortReverse) && REVERSIBLE_SORTS.indexOf(contentSort) >= 0;
     selected = state ? Number(state.selected) || 0 : 0; channelWindowStart = state ? Number(state.channelWindowStart) || 0 : 0; contentWindowStart = state ? Number(state.contentWindowStart) || 0 : 0;
     pendingViewState = state; renderPrimary(); renderGroups(); renderChannels();
@@ -988,13 +989,24 @@
     if (full && event.target.classList.contains('movie-card')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
   var LANGUAGE_TAGS = { AR: 'عربي', MULTI: 'متعدد' };
-  function cardTag(name) {
-    var text = String(name || ''); var parts = [];
+  function itemQuality(index) {
+    var entry = sources[index]; if (!entry) return 0;
+    var stored = storedRating(index); var measured = stored && stored.q ? stored.q : 0; var titled = api.titleQuality(entry.name);
+    if (!measured) return titled;
+    // The provider reply knows the size; the title may add Dolby Vision or Atmos.
+    return (Math.floor(measured / 8) || Math.floor(titled / 8)) * 8 + ((measured % 8) | (titled % 8));
+  }
+  function cardTag(index) {
+    var text = String((sources[index] || {}).name || ''); var parts = [];
     var lang = /^\s*[|\[(]\s*([A-Za-z]{2,6})\s*[|\])]/.exec(text);
     if (lang) { var code = lang[1].toUpperCase(); parts.push(LANGUAGE_TAGS[code] || code); }
-    var quality = /\b(4k|uhd|2160p|fhd|1080p|hdr10\+?|hdr|dolby vision|dv)\b/i.exec(text);
-    if (quality) { var q = quality[1].toUpperCase(); parts.push(q === 'UHD' || q === '2160P' ? '4K' : q === 'DOLBY VISION' ? 'DV' : q); }
-    return parts.join(' · ');
+    return parts.concat(api.qualityTags(itemQuality(index))).join(' · ');
+  }
+  function applyCardTag(card, index) {
+    var text = cardTag(index); var tag = card.querySelector('.card-tag');
+    if (!text) { if (tag) tag.remove(); return; }
+    if (!tag) { tag = document.createElement('b'); tag.className = 'card-tag'; tag.setAttribute('aria-hidden', 'true'); tag.dataset.providerText = 'true'; card.appendChild(tag); }
+    tag.textContent = text;
   }
   function movieCard(index) {
       var card = document.createElement('button'); card.type = 'button'; card.className = 'movie-card'; card.dataset.index = index;
@@ -1004,8 +1016,7 @@
       card.addEventListener('focus', function (event) { selected = Number(event.currentTarget.dataset.index); saveViewState(false); $('movie-focus').textContent = name.textContent; event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
       card.addEventListener('click', function () { if (activeSection === 'series') openSeries(index); else openDetails(index); });
       if (activeSection === 'movies') applyCardRating(card, index);
-      var tagText = cardTag(details.name);
-      if (tagText) { var tag = document.createElement('b'); tag.className = 'card-tag'; tag.setAttribute('aria-hidden', 'true'); tag.textContent = tagText; card.appendChild(tag); }
+      if (activeSection === 'movies' || activeSection === 'series') applyCardTag(card, index);
       if (myList.length) markCard(card, index);
       return card;
   }
@@ -1020,7 +1031,7 @@
         arrow.textContent = sort === contentSort && sortReverse ? '↑' : '↓';
       }
     });
-    LGI18n.text($('sort-button'), 'ترتيب: ' + ({ provider: 'المزوّد', newest: 'الأحدث', alpha: 'أبجدي', year: 'السنة', rating: 'التقييم', added: 'تاريخ الإضافة' }[contentSort] || 'المزوّد'));
+    LGI18n.text($('sort-button'), 'ترتيب: ' + ({ provider: 'المزوّد', newest: 'الأحدث', alpha: 'أبجدي', year: 'السنة', rating: 'التقييم', quality: 'الجودة', added: 'تاريخ الإضافة' }[contentSort] || 'المزوّد'));
     if (REVERSIBLE_SORTS.indexOf(contentSort) >= 0) $('sort-button').appendChild(document.createTextNode(sortReverse ? ' ↑' : ' ↓'));
   }
   // Movie details from the provider (get_vod_info) and, with the owner's OMDb
@@ -1039,7 +1050,7 @@
   var RATING_META = 'lg-stream-ratings-meta-v1'; var OMDB_DAILY = 900; var PREFETCH_DAILY = 800;
   var ratings = { day: '', omdb: 0 };
   try { var storedMeta = JSON.parse(localStorage.getItem(RATING_META) || 'null'); if (storedMeta) ratings = { day: String(storedMeta.day || ''), omdb: Number(storedMeta.omdb) || 0 }; } catch (_) {}
-  var ratingItems = new Map(); var ratingsLoaded = false; var ratingDb = null; var ratingWrites = new Map(); var ratingWriteTimer = null; var imdbKnown = 0; var tmdbKnown = 0;
+  var ratingItems = new Map(); var ratingsLoaded = false; var ratingDb = null; var ratingWrites = new Map(); var ratingWriteTimer = null; var imdbKnown = 0; var tmdbKnown = 0; var qualityKnown = 0;
   var RATING_SOURCES = ['both', 'web', 'imdb', 'tmdb', 'provider', 'off'];
   var ratingSource = 'both'; try { ratingSource = localStorage.getItem('lg-stream-rating-source-v1') || 'both'; } catch (_) {}
   if (RATING_SOURCES.indexOf(ratingSource) < 0) ratingSource = 'both';
@@ -1054,8 +1065,9 @@
   function setRatingItem(key, item) {
     var before = ratingItems.get(key); if (before && before.i) imdbKnown -= 1; if (item.i) imdbKnown += 1;
     if (before && before.t !== undefined) tmdbKnown -= 1; if (item.t !== undefined) tmdbKnown += 1;
+    if (before && before.q !== undefined) qualityKnown -= 1; if (item.q !== undefined) qualityKnown += 1;
     var known = function (value) { return value === undefined ? null : value; };
-    ratingItems.set(key, item); queueRatingWrite(key, [known(item.i), known(item.p), known(item.t), known(item.d)]);
+    ratingItems.set(key, item); queueRatingWrite(key, [known(item.i), known(item.p), known(item.t), known(item.d), known(item.q)]);
   }
   function loadRatings() {
     var finish = function () {
@@ -1083,6 +1095,7 @@
             var value = valueList[position] || []; var item = {};
             if (typeof value[0] === 'string') item.i = value[0]; if (typeof value[1] === 'string') item.p = value[1];
             if (typeof value[2] === 'string') item.t = value[2]; if (typeof value[3] === 'string') item.d = value[3];
+            if (typeof value[4] === 'number') { item.q = value[4]; qualityKnown += 1; }
             ratingItems.set(String(keyList[position]), item); if (item.i) imdbKnown += 1; if (item.t !== undefined) tmdbKnown += 1;
           }
           finish();
@@ -1112,14 +1125,15 @@
   function appLanguage() { return document.documentElement.lang === 'en' ? 'en' : 'ar'; }
   function ratingKey(index) { return entryKeys && entryKeys.length === sources.length && index >= 0 && index < entryKeys.length ? (activeNs ? activeNs + '|' : '') + String(entryKeys[index]) : null; }
   function storedRating(index) { var key = ratingKey(index); return key ? ratingItems.get(key) || null : null; }
-  function rememberRating(index, provider, imdb, tmdb) {
+  function rememberRating(index, provider, imdb, tmdb, quality) {
     var key = ratingKey(index); if (!key) return;
-    var old = ratingItems.get(key) || {}; var item = { i: old.i, p: old.p, t: old.t, d: old.d };
+    var old = ratingItems.get(key) || {}; var item = { i: old.i, p: old.p, t: old.t, d: old.d, q: old.q };
+    if (quality !== undefined && quality !== old.q) { item.q = quality; }
     if (provider !== undefined) item.p = provider || '';
     if (imdb !== undefined) item.i = imdb || '';
     if (tmdb !== undefined) { item.t = tmdb ? tmdb.rating || '' : ''; item.d = tmdb ? tmdb.id || '' : ''; }
     setRatingItem(key, item);
-    var card = $('movie-grid').querySelector('.movie-card[data-index="' + index + '"]'); if (card) applyCardRating(card, index);
+    var card = $('movie-grid').querySelector('.movie-card[data-index="' + index + '"]'); if (card) { applyCardRating(card, index); if (quality !== undefined) applyCardTag(card, index); }
   }
   // Which rating is shown follows the owner's choice in Settings.
   function bestRating(index) {
@@ -1139,9 +1153,10 @@
   function cancelPrefetchRequest() {
     if (prefetchRequest) { var request = prefetchRequest; prefetchRequest = null; request.abort(); }
     if (tmdbPrefetchRequest) { var tmdbRequest = tmdbPrefetchRequest; tmdbPrefetchRequest = null; tmdbRequest.abort(); }
+    if (qualityRequest) { var qualityAbort = qualityRequest; qualityRequest = null; qualityAbort.abort(); }
   }
-  function scheduleAllPrefetch(delay) { schedulePrefetch(delay); scheduleTmdbPrefetch(delay); }
-  function stopAllPrefetch() { cancelPrefetchRequest(); clearTimeout(prefetchTimer); prefetchTimer = null; clearTimeout(tmdbPrefetchTimer); tmdbPrefetchTimer = null; }
+  function scheduleAllPrefetch(delay) { schedulePrefetch(delay); scheduleTmdbPrefetch(delay); scheduleQualityPrefetch(delay); }
+  function stopAllPrefetch() { cancelPrefetchRequest(); clearTimeout(prefetchTimer); prefetchTimer = null; clearTimeout(tmdbPrefetchTimer); tmdbPrefetchTimer = null; clearTimeout(qualityTimer); qualityTimer = null; }
   function prefetchProgress() { if (!$('imdb-panel').hidden) renderPrefetchStatus(); }
   function prefetchBlocked() {
     return document.hidden || unloading || playingIndex !== null || watchMode || playlistRunning || !detailsPanel.hidden || !!detailsRequest || !!ratingFillRequest || typeof AbortController !== 'function' || Date.now() - lastUserActivityAt < 20000;
@@ -1186,6 +1201,50 @@
       schedulePrefetch(retryLater ? 10 * 60 * 1000 : 1500);
     });
   }
+  // Picture/sound quality from the provider (get_vod_info), same idle rule:
+  // movies whose title says 4K/UHD/HDR first, then newest; one request every
+  // 2 s, at most QUALITY_DAILY a day so the provider account is never hammered.
+  var QUALITY_DAILY = 1500; var QUALITY_META = 'lg-stream-quality-day-v1';
+  var qualityDay = { day: '', count: 0 }; try { var storedQuality = JSON.parse(localStorage.getItem(QUALITY_META) || 'null'); if (storedQuality) qualityDay = { day: String(storedQuality.day || ''), count: Number(storedQuality.count) || 0 }; } catch (_) {}
+  var qualityTimer = null; var qualityRequest = null; var qualityQueue = null; var qualityQueueKey = null; var qualityPosition = 0; var qualityStopped = '';
+  function qualityToday() { var today = new Date().toISOString().slice(0, 10); if (qualityDay.day !== today) qualityDay = { day: today, count: 0 }; return qualityDay; }
+  function qualityPrefetchEnabled() { return prefetchOn && !!api.nativeHlsPlaylist(activePlaylistUrl); }
+  function scheduleQualityPrefetch(delay) { clearTimeout(qualityTimer); qualityTimer = null; if (qualityPrefetchEnabled() && ratingsLoaded) qualityTimer = setTimeout(runQualityPrefetch, delay); }
+  function buildQualityQueue() {
+    buildPrefetchQueue();
+    if (qualityQueueKey === prefetchQueueKey && qualityQueue) return;
+    var titled = []; var rest = [];
+    prefetchQueue.forEach(function (index) { var code = api.titleQuality(sources[index].name); (code >= 2000 * 8 || code % 8 ? titled : rest).push(index); });
+    qualityQueue = titled.concat(rest); qualityQueueKey = prefetchQueueKey; qualityPosition = 0;
+  }
+  function runQualityPrefetch() {
+    qualityTimer = null; if (!qualityPrefetchEnabled()) return;
+    if (qualityToday().count >= QUALITY_DAILY) { qualityStopped = 'daily'; prefetchProgress(); scheduleQualityPrefetch(30 * 60 * 1000); return; }
+    if (prefetchBlocked() || !!qualityRequest) { scheduleQualityPrefetch(5000); return; }
+    buildQualityQueue();
+    var target = -1; var infoUrl = null; var checked = 0;
+    while (qualityPosition < qualityQueue.length && checked < 3000) {
+      var index = qualityQueue[qualityPosition]; var item = storedRating(index) || {}; checked += 1;
+      if (item.q !== undefined) { qualityPosition += 1; continue; }
+      infoUrl = api.vodInfoUrl(activePlaylistUrl, sources[index].url);
+      if (!infoUrl) { rememberRating(index, undefined, undefined, undefined, 0); qualityPosition += 1; continue; }
+      target = index; break;
+    }
+    if (target < 0) { if (qualityPosition >= qualityQueue.length) { qualityStopped = 'done'; prefetchProgress(); } else scheduleQualityPrefetch(50); return; }
+    var controller = new AbortController(); qualityRequest = controller;
+    var timer = setTimeout(function () { controller.abort(); }, 8000);
+    qualityDay.count += 1; try { localStorage.setItem(QUALITY_META, JSON.stringify(qualityDay)); } catch (_) {}
+    fetchJson(infoUrl, controller).then(function (reply) {
+      clearTimeout(timer); if (qualityRequest === controller) qualityRequest = null;
+      if (controller.signal.aborted) { scheduleQualityPrefetch(5000); return; }
+      // No retry burst: wait 10 minutes, then try the same movie again.
+      if (reply === null) { qualityStopped = 'network'; prefetchProgress(); scheduleQualityPrefetch(10 * 60 * 1000); return; }
+      var info = api.vodDetails(reply); var stored = storedRating(target) || {};
+      rememberRating(target, stored.p === undefined ? (info ? info.rating : '') : undefined, undefined, undefined, api.vodQuality(reply));
+      qualityPosition += 1; qualityStopped = ''; prefetchProgress();
+      scheduleQualityPrefetch(2000);
+    });
+  }
   // TMDB has no daily limit: the same idle rule, one search every 0.4 s.
   var tmdbPrefetchTimer = null; var tmdbPrefetchRequest = null; var tmdbPrefetchPosition = 0; var tmdbPrefetchStopped = '';
   function tmdbPrefetchEnabled() { return prefetchOn && tmdbWanted(); }
@@ -1224,6 +1283,8 @@
       (prefetchStopped === 'daily' ? ' · اكتمل حد اليوم، يكمل غدًا' : prefetchStopped === 'done' ? ' · اكتمل كل الأفلام' : prefetchStopped === 'key' ? ' · رفض OMDb المفتاح' : prefetchStopped === 'network' ? ' · تعذر الاتصال، يعيد لاحقًا' : ''));
     if (tmdbPrefetchEnabled()) lines.push('أفلام بحثها TMDB: ' + tmdbKnown + (total ? ' من ' + total + ' فيلم' : '') +
       (tmdbPrefetchStopped === 'done' ? ' · اكتمل كل الأفلام' : tmdbPrefetchStopped === 'network' ? ' · تعذر الاتصال، يعيد لاحقًا' : ''));
+    if (qualityPrefetchEnabled()) lines.push('جودة الأفلام المفحوصة من المزود: ' + qualityKnown + (total ? ' من ' + total : '') + ' · اليوم ' + Math.min(qualityToday().count, QUALITY_DAILY) + ' من ' + QUALITY_DAILY +
+      (qualityStopped === 'daily' ? ' · اكتمل حد اليوم، يكمل غدًا' : qualityStopped === 'done' ? ' · اكتمل كل الأفلام' : qualityStopped === 'network' ? ' · تعذر الاتصال، يعيد لاحقًا' : ''));
     var text = lines.length ? lines.join('\n') : !omdbKey && !tmdbKey ? 'يحتاج مفتاح OMDb أو TMDB.' : 'متوقف.';
     LGI18n.text($('prefetch-status'), text);
   }
@@ -1266,7 +1327,7 @@
       var index = Number(cards[position].dataset.index); var entry = sources[index]; var item = storedRating(index);
       if (!entry || !ratingKey(index) || entrySection(index) !== 'movies') continue;
       item = item || {};
-      var infoUrl = item.p === undefined && providerRatingsWanted() ? api.vodInfoUrl(activePlaylistUrl, entry.url) : null;
+      var infoUrl = (item.p === undefined && providerRatingsWanted()) || item.q === undefined ? api.vodInfoUrl(activePlaylistUrl, entry.url) : null;
       var title = item.i === undefined && omdbAllowed() ? api.omdbTitle(entryTitle(entry)) : '';
       if (item.i === undefined && omdbKey && !title && omdbAllowed()) { rememberRating(index, undefined, ''); continue; }
       var wantTmdb = item.t === undefined && tmdbWanted();
@@ -1277,7 +1338,7 @@
     var timer = setTimeout(function () { controller.abort(); }, 8000); var failed = false; var info = null;
     (target.infoUrl ? fetchJson(target.infoUrl, controller) : Promise.resolve(undefined)).then(function (reply) {
       if (controller.signal.aborted) return;
-      if (target.infoUrl) { if (reply === null) { failed = true; return; } info = api.vodDetails(reply); rememberRating(target.index, info ? info.rating : '', undefined); }
+      if (target.infoUrl) { if (reply === null) { failed = true; return; } info = api.vodDetails(reply); rememberRating(target.index, info ? info.rating : '', undefined, undefined, api.vodQuality(reply)); }
       if (!target.title) return;
       var url = api.omdbUrl(omdbKey, target.title, itemYear(target.index) || (info && info.year));
       noteOmdbUse();
@@ -1381,7 +1442,7 @@
     };
     (infoUrl ? fetchJson(infoUrl, controller) : Promise.resolve(undefined)).then(function (reply) {
       if (controller.signal.aborted) return;
-      if (infoUrl) { cached.info = api.vodDetails(reply); remember(); if (reply !== null) rememberRating(index, cached.info ? cached.info.rating : '', undefined); }
+      if (infoUrl) { cached.info = api.vodDetails(reply); remember(); if (reply !== null) rememberRating(index, cached.info ? cached.info.rating : '', undefined, undefined, api.vodQuality(reply)); }
       return (wantTmdb ? tmdbLookup(index, cached.info, controller, lang) : Promise.resolve(undefined)).then(function (result) {
         if (controller.signal.aborted) return;
         if (wantTmdb && result) { cached.tmdb = { lang: lang, plot: result.movie ? result.movie.plot : '' }; remember(); }
