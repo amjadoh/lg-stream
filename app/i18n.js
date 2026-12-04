@@ -5,6 +5,8 @@
   "موافق: تحديد أو إلغاء · الأزرق: نقل أو إخفاء · رجوع: خروج": "OK: select or unselect · Blue: move or hide · Back: exit",
   "ترتيب المجموعات — المحدد:": "Arrange groups — selected:",
   "ترتيب القنوات — المحدد:": "Arrange channels — selected:",
+  "الزر الأزرق: خيارات (قائمتي)": "Blue button: options (My List)",
+  "خيارات": "Options",
   "الزر الأزرق: خيارات (ترتيب، نقل، إعادة تسمية، إخفاء)": "Blue button: options (arrange, move, rename, hide)",
   "أسرع طريقة: اضغط الزر الأزرق على أي قناة أو مجموعة في القائمة.": "Quickest way: press the blue button on any channel or group in the list.",
   "الترتيب، الإخفاء والإظهار، وإعادة الضبط · أو الزر الأزرق على أي قناة": "Order, hide and show, and reset · or the blue button on any channel",

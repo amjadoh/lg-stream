@@ -4062,10 +4062,11 @@
   }
   function updateBlueHint() {
     if (selectState && !watchMode) { LGI18n.text($('blue-hint-text'), 'الزر الأزرق: نقل أو إخفاء المحدد، أو إلغاء'); $('blue-hint').hidden = false; $('blue-mini').hidden = false; return; }
-    LGI18n.text($('blue-hint-text'), 'الزر الأزرق: خيارات (ترتيب، نقل، إعادة تسمية، إخفاء)');
-    var show = !watchMode && !selectState && !moveState && !!holdTarget(document.activeElement);
+    var card = !watchMode && !selectState && !moveState && !!cardMenuTarget(document.activeElement);
+    LGI18n.text($('blue-hint-text'), card ? 'الزر الأزرق: خيارات (قائمتي)' : 'الزر الأزرق: خيارات (ترتيب، نقل، إعادة تسمية، إخفاء)');
+    var show = card || (!watchMode && !selectState && !moveState && !!holdTarget(document.activeElement));
     $('blue-hint').hidden = !show; $('blue-mini').hidden = !show;
-    if (!show) return;
+    if (!show || card) return;
     var seen = false; try { seen = localStorage.getItem(blueTipKey) === '1'; localStorage.setItem(blueTipKey, '1'); } catch (_) { seen = updateBlueHint.shown; }
     if (!seen && !updateBlueHint.shown) showOrganizeStatus('جديد: اضغط الزر الأزرق على أي قناة أو مجموعة لترتيبها أو نقلها أو إخفائها.');
     updateBlueHint.shown = true;
