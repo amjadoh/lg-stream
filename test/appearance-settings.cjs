@@ -215,7 +215,7 @@ async function main() {
       assert.equal(await page.evaluate(() => document.activeElement.id), 'media-toggle', 'Losing seekability restores usable focus');
       await page.evaluate(() => { delete document.querySelector('video').seekable; document.querySelector('video').dispatchEvent(new Event('progress')); });
       await key('ArrowUp', 'seek-position');
-      await page.locator('#seek-position').evaluate(input => { input.value = 3595; });
+      await page.evaluate(() => { document.querySelector('video').currentTime = 3595; });
       await key('ArrowRight');
       await page.waitForFunction(() => document.querySelector('video').currentTime === 3600);
       await key('ArrowDown', 'seek-forward'); await key('ArrowDown', 'media-toggle');

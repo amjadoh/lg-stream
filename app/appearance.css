@@ -109,3 +109,21 @@ input, .speed-connection, .speed-results li, .group-switch { background: var(--p
 .episode-row.current .episode-row-meta { color: var(--accent); }
 .episode-row:focus, .episode-row.watched:focus { border-color: var(--focus-ring); background: var(--focus); color: var(--focus-text); }
 .series-card .series-meta, .series-seasons button[aria-pressed="true"] { color: var(--accent); }
+
+/* Movie and series pages: posters only, 7 per row (GRID_COLS in app.js). The
+   title shows on the card only when there is no poster (or it fails to load);
+   the focused title shows in the heading. */
+.movie-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 16px; }
+#movie-grid .movie-card { aspect-ratio: 2 / 3; min-height: 0; padding: 10px; justify-content: center; text-align: center; }
+#movie-grid .movie-card::before { content: none; }
+#movie-grid .movie-poster { z-index: 1; opacity: 1; }
+#movie-grid .poster-ok .card-title { visibility: hidden; }
+#movie-grid .card-title { position: static; padding: 0; background: none; color: var(--text); font-size: 20px; line-height: 1.4; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.movie-focus { flex: 1; min-width: 0; margin: 0 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--accent); font-size: 26px; font-weight: 600; }
+/* Focus inside the movie or series page: the poster page fills the screen. */
+body.grid-full header { height: 0 !important; min-height: 0 !important; margin: 0 !important; overflow: clip; }
+body.grid-full main { margin-top: 0 !important; gap: 0 !important; }
+body.grid-full .library-panel { width: 0 !important; flex-basis: 0 !important; gap: 0 !important; overflow: clip; }
+body.grid-full .primary-panel { opacity: 0; pointer-events: none; }
+body.grid-full footer { height: 0; min-height: 0; margin: 0; padding: 0; border: 0; overflow: clip; }
+body.grid-full .viewing-panel { border: 0; border-radius: 0; }

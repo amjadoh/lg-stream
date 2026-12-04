@@ -151,31 +151,33 @@ async function main() {
     await page.keyboard.press('Escape'); await page.keyboard.press('ArrowRight');
     await focusedIndex(45);
 
+    const COLS = 7;
     for (const [section, group, base] of [['movies', 'أفلام الاختبار', 95], ['series', '', 140]]) {
       await chooseSection(section, group);
       await focusedIndex(base, 'movie-card');
       // Every first-row column has a useful upward exit and returns to the same
       // card after visiting the sort control.
-      for (let column = 0; column < 4; column++) {
+      for (let column = 0; column < 7; column++) {
         await page.keyboard.press('ArrowUp');
         assert.equal(await page.evaluate(() => document.activeElement.id), 'sort-button');
         for (let extra = 0; extra < 3; extra++) await page.keyboard.press('ArrowUp');
         assert.equal(await page.evaluate(() => document.activeElement.id), 'sort-button', 'Holding Up stops at the sort button instead of leaving the cards');
         await page.keyboard.press('ArrowDown');
         await focusedIndex(base + column, 'movie-card');
-        if (column < 3) await page.keyboard.press('ArrowLeft');
+        if (column < 6) await page.keyboard.press('ArrowLeft');
       }
       await page.keyboard.press('ArrowLeft');
       assert.equal(await page.evaluate(() => document.activeElement.dataset.group), group, 'Leaving the RTL grid restores its selected group');
       await page.keyboard.press('ArrowRight');
-      await focusedIndex(base + 3, 'movie-card');
-      for (let column = 0; column < 3; column++) await page.keyboard.press('ArrowRight');
+      await focusedIndex(base + COLS - 1, 'movie-card');
+      for (let column = 0; column < COLS - 1; column++) await page.keyboard.press('ArrowRight');
 
       // Walk all forty-five entries with arrows, including the virtual-window
-      // boundaries and the single card in the final partial row.
-      for (let row = 0; row < 45; row += 4) {
+      // boundaries and the partial final row.
+      const lastRow = Math.floor(44 / COLS) * COLS;
+      for (let row = 0; row < 45; row += COLS) {
         await focusedIndex(base + row, 'movie-card');
-        const columns = Math.min(4, 45 - row);
+        const columns = Math.min(COLS, 45 - row);
         for (let column = 1; column < columns; column++) {
           await page.keyboard.press('ArrowLeft');
           await focusedIndex(base + row + column, 'movie-card');
@@ -184,28 +186,33 @@ async function main() {
           await page.keyboard.press('ArrowRight');
           await focusedIndex(base + row + column, 'movie-card');
         }
-        assert.ok(await page.locator('#movie-grid .movie-card').count() <= 24, 'Content navigation keeps its DOM window bounded');
-        if (row + 4 < 45) await page.keyboard.press('ArrowDown');
+        assert.ok(await page.locator('#movie-grid .movie-card').count() <= COLS * 6, 'Content navigation keeps its DOM window bounded');
+        if (row + COLS < 45) await page.keyboard.press('ArrowDown');
       }
       await page.keyboard.press('ArrowDown');
+      await focusedIndex(base + lastRow, 'movie-card');
+      for (let column = lastRow; column < 44; column++) await page.keyboard.press('ArrowLeft');
       await focusedIndex(base + 44, 'movie-card');
       await page.keyboard.press('ArrowLeft');
       assert.equal(await page.evaluate(() => document.activeElement.dataset.group), group, 'The incomplete last RTL row also returns to the active group');
       await page.keyboard.press('ArrowRight');
       await focusedIndex(base + 44, 'movie-card');
-      for (let row = 40; row >= 0; row -= 4) {
+      for (let row = 44 - COLS; row >= 0; row -= COLS) {
         await page.keyboard.press('ArrowUp');
         await focusedIndex(base + row, 'movie-card');
       }
-
-      for (let row = 0; row < 20; row += 4) await page.keyboard.press('ArrowDown');
-      await focusedIndex(base + 20, 'movie-card');
+      // ...the rest from the first card again.
+      await page.keyboard.press('ArrowUp'); await page.keyboard.press('ArrowDown');
+      for (let column = 44 % COLS; column > 0; column--) await page.keyboard.press('ArrowRight');
+      await focusedIndex(base, 'movie-card');
+      for (let row = 0; row < 5 * COLS; row += COLS) await page.keyboard.press('ArrowDown');
+      await focusedIndex(base + 5 * COLS, 'movie-card');
       await page.evaluate(() => { document.activeElement.__kept = true; });
       await page.keyboard.press('ArrowDown');
-      await focusedIndex(base + 24, 'movie-card');
-      assert.equal(await page.evaluate(index => document.querySelector(`#movie-grid [data-index="${index}"]`).__kept === true, base + 20), true, 'Moving one row keeps the cards already shown instead of rebuilding them');
-      assert.ok(await page.locator('#movie-grid .movie-card').count() <= 24);
-      for (let row = 24; row > 0; row -= 4) await page.keyboard.press('ArrowUp');
+      await focusedIndex(base + 6 * COLS, 'movie-card');
+      assert.equal(await page.evaluate(index => document.querySelector(`#movie-grid [data-index="${index}"]`).__kept === true, base + 5 * COLS), true, 'Moving one row keeps the cards already shown instead of rebuilding them');
+      assert.ok(await page.locator('#movie-grid .movie-card').count() <= COLS * 6);
+      for (let row = 6 * COLS; row > 0; row -= COLS) await page.keyboard.press('ArrowUp');
       await focusedIndex(base, 'movie-card');
 
       const wheelContent = new Set();
@@ -215,7 +222,7 @@ async function main() {
         await wheelAtBoundary('#movie-browser', true);
       }
       assert.equal(wheelContent.size, 45, 'Wheel scrolling exposes every movie or episode');
-      assert.ok(await page.locator('#movie-grid .movie-card').count() <= 24);
+      assert.ok(await page.locator('#movie-grid .movie-card').count() <= COLS * 6);
       for (let step = 0; step < 6 && await page.locator('#movie-grid .movie-card').first().getAttribute('data-index') !== String(base); step++) await wheelAtBoundary('#movie-browser', false);
       assert.equal(await page.locator('#movie-grid .movie-card').first().getAttribute('data-index'), String(base));
       await page.locator('#movie-grid .movie-card').first().click();
