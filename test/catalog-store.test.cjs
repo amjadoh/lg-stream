@@ -295,3 +295,20 @@ test('an interrupted save leaves no orphan chunks and never touches other provid
   assert.equal((await base.load()).entries.length, 1000);
   assert.equal((await base.load('sb')).entries[0].name, 'B0');
 });
+
+test('loadPicked reads a provider chunk by chunk and keeps only the picked entries', async () => {
+  const indexed = fakeIndexedDB({ commitDelay: 1 });
+  const store = createStore({ indexedDB: indexed, batchChunks: 1, loadBatchChunks: 2 });
+  const source = 'https://second.invalid/get.php?username=u&password=p';
+  const entries = Array.from({ length: 1700 }, (_, index) => ({ url: `https://media.invalid/${index % 3 ? 'movie/' : 'live/'}${index}.ts`, name: 'n' + index, group: 'g' + (index % 4) }));
+  assert.equal((await store.save(source, entries, { ns: 'sb2' })).state, 'complete');
+  await store.saveLiveTransport(source, 'hls', 'sb2');
+  await store.saveHiddenGroups(source, { tv: ['g1'], movies: [], series: [] }, 'sb2');
+  const picked = await store.loadPicked('sb2', entry => entry.url.includes('/live/') ? { name: entry.name } : null);
+  assert.equal(picked.state, 'complete');
+  assert.equal(picked.entries.length, Math.ceil(1700 / 3));
+  assert.deepEqual(picked.entries[1], { name: 'n3' });
+  assert.equal(picked.liveTransport, 'hls'); assert.deepEqual(picked.hiddenGroups.tv, ['g1']);
+  assert.deepEqual(await store.loadPicked('other', () => ({})), { state: 'empty' });
+  assert.deepEqual(await store.loadPicked('bad/ns', () => ({})), { state: 'error' });
+});
