@@ -816,10 +816,12 @@
   }
   function updateVisiblePosters() {
     posterFrame = null; var browser = $('movie-browser'); if (browser.hidden) return;
-    var bounds = browser.getBoundingClientRect();
+    var bounds = browser.getBoundingClientRect(); var first = $('movie-grid').firstElementChild;
+    // One row past each edge too, so the next row down or up already shows its posters.
+    var margin = first ? first.getBoundingClientRect().height : 0;
     Array.prototype.forEach.call($('movie-grid').querySelectorAll('img[data-src]'), function (poster) {
       var card = poster.parentNode.getBoundingClientRect();
-      if (card.bottom <= bounds.top || card.top >= bounds.bottom || card.right <= bounds.left || card.left >= bounds.right) return;
+      if (card.bottom <= bounds.top - margin || card.top >= bounds.bottom + margin || card.right <= bounds.left || card.left >= bounds.right) return;
       poster.src = poster.dataset.src; poster.removeAttribute('data-src');
     });
   }
@@ -885,7 +887,7 @@
   function movieCard(index) {
       var card = document.createElement('button'); card.type = 'button'; card.className = 'movie-card'; card.dataset.index = index;
       var details = sources[index] || {};
-      if (details.poster) { var poster = document.createElement('img'); poster.className = 'movie-poster'; poster.alt = ''; poster.decoding = 'async'; poster.dataset.src = details.poster; poster.addEventListener('error', function () { this.remove(); }); card.appendChild(poster); }
+      if (details.poster) { var poster = document.createElement('img'); poster.className = 'movie-poster'; poster.alt = ''; poster.decoding = 'async'; poster.dataset.src = details.poster; poster.addEventListener('load', function () { card.classList.add('poster-ok'); }); poster.addEventListener('error', function () { this.remove(); }); card.appendChild(poster); }
       var name = document.createElement('span'); name.className = 'card-title'; LGI18n.provider(name, activeSection === 'series' ? details.group || details.name : details.name, activeSection === 'movies' ? 'فيلم' : 'مسلسل'); card.appendChild(name);
       card.addEventListener('focus', function (event) { selected = Number(event.currentTarget.dataset.index); saveViewState(false); $('movie-focus').textContent = name.textContent; event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
       card.addEventListener('click', function () { if (activeSection === 'series') openSeries(index); else openDetails(index); });
