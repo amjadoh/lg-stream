@@ -111,6 +111,13 @@
   // saved into this catalogue. Still one stream at a time.
   var FAVORITE_SNAPSHOT_KEY = 'live-favorites'; var favoriteSnapshots = Object.create(null); var favoriteRemovals = Object.create(null);
   var nativeCount = 0; // entries of the active catalogue; guests follow
+  var COUNT_FORMS = { channel: ['قناة واحدة', 'قناتان', 'قنوات', 'قناة', 'قناة'], movie: ['فيلم واحد', 'فيلمان', 'أفلام', 'فيلمًا', 'فيلم'], series: ['مسلسل واحد', 'مسلسلان', 'مسلسلات', 'مسلسلًا', 'مسلسل'] };
+  function countText(n, kind) {
+    var f = COUNT_FORMS[kind], r = n % 100, num = Number(n).toLocaleString('en-US');
+    if (n === 1) return f[0]; if (n === 2) return f[1];
+    return num + ' ' + (r >= 3 && r <= 10 ? f[2] : r >= 11 ? f[3] : f[4]);
+  }
+  function hasGuests() { return listStart > nativeCount && sources.length > nativeCount; }
   function isGuest(index) { return !!(sources[index] && sources[index].guest); }
   function readFavoriteSnapshot(ns) { var list = favoriteSnapshots[ns || '']; return Array.isArray(list) ? list : null; }
   function keepFavoriteSnapshot(ns, record) {
@@ -139,13 +146,78 @@
     Object.keys(favorites).forEach(function (key) { var index = Number(key); if (index < nativeCount && sources[index] && removed[sources[index].url] && entrySection(index) === 'tv') delete favorites[index]; });
     saveFavoriteSnapshot();
   }
+  // Live TV lists of every saved provider, each under a header that folds.
+  // Only the active provider's catalogue is ever loaded. Each provider keeps a
+  // compact copy of its visible live channels (name, group, logo, link) in its
+  // own IndexedDB namespace ('live-channels'; links never go to localStorage),
+  // written in a quiet moment after its catalogue is applied or edited.
+  // Another provider's copy is read only while its header is open, appended
+  // after the catalogue as listed guests (guestList) and released when the
+  // header closes (kept while one of its channels plays). Nothing here runs on
+  // a channel key press; still one stream at a time.
+  var LIVE_LIST_KEY = 'live-channels'; var LIVE_INFO_KEY = 'live-channels-info'; var FOLDS_KEY = 'lg-stream-provider-folds-v1';
+  var PROVIDER_GROUP = '\u0003'; var PROVIDER_HEADER = '\u0004'; var PROVIDER_STATUS = '\u0005';
+  var liveInfo = Object.create(null); // ns -> { revision, transport, count } of its saved copy
+  var liveLists = Object.create(null); // tag -> { entries, groups, labels, hls, playlist } while open
+  var liveLoading = Object.create(null); // tag -> loading | building | failed | busy | missing | empty
+  var liveOrder = []; var liveBlocks = Object.create(null); var liveAttached = ''; var listStart = 0; var listGeneration = 0;
+  var liveSnapshotTimer = null; var liveSnapshotForce = false;
+  // Open or closed per provider tag; booleans only.
+  var folds = (function () {
+    var value = {};
+    try { var saved = JSON.parse(localStorage.getItem(FOLDS_KEY) || '{}'); if (saved && typeof saved === 'object') Object.keys(saved).forEach(function (tag) { if (/^[a-z0-9]{1,24}$/.test(tag) && typeof saved[tag] === 'boolean') value[tag] = saved[tag]; }); } catch (_) {}
+    return value;
+  }());
+  function saveFolds() { try { localStorage.setItem(FOLDS_KEY, JSON.stringify(folds)); } catch (_) {} }
+  function tagOf(source) { return nsOf(source) || 'main'; }
+  function nsOfTag(tag) { return tag === 'main' ? '' : tag; }
+  function activeTag() { return activeNs || 'main'; }
+  function sourceOfTag(tag) { return sourceList.find(function (item) { return tagOf(item) === tag; }) || null; }
+  function isExpanded(tag) { return typeof folds[tag] === 'boolean' ? folds[tag] : tag === activeTag(); }
+  function isListed(index) { return !!(sources[index] && sources[index].guestList); }
+  function providerSections() { return sourceMode === 'playlist' && !!activePlaylistUrl && activeSection === 'tv' && activeCategory === 'all' && sourceList.length > 1 && !!sourceOfTag(activeTag()); }
+  function providerKey(tag, group) { return PROVIDER_GROUP + tag + '\u0001' + (group === null ? '\u0002' : group); }
+  function parseProviderKey(key) {
+    if (typeof key !== 'string' || key.charAt(0) !== PROVIDER_GROUP) return null;
+    var at = key.indexOf('\u0001'); if (at < 0) return null; var rest = key.slice(at + 1);
+    return { tag: key.slice(1, at), group: rest === '\u0002' ? null : rest };
+  }
+  function isFoldKey(key) { var first = String(key || '').charAt(0); return first === PROVIDER_HEADER || first === PROVIDER_STATUS; }
+  function isProviderKey(key) { return isFoldKey(key) || !!parseProviderKey(key); }
+  function keepLiveInfo(ns, record) { liveInfo[ns || ''] = record && typeof record.revision === 'string' && Number.isSafeInteger(record.count) ? { revision: record.revision, transport: record.transport === 'hls' ? 'hls' : 'original', count: record.count } : null; }
   function dropGuests() {
     if (sources.length <= nativeCount) return;
     sources = sources.slice(0, nativeCount); if (entryKeys && entryKeys.length > nativeCount) entryKeys = entryKeys.slice(0, nativeCount);
     Object.keys(favorites).forEach(function (key) { if (Number(key) >= nativeCount) delete favorites[key]; });
   }
+  // Lists of closed headers, removed providers and the active one are released.
+  function releaseClosedLists() {
+    var playingTag = playingIndex !== null && isListed(playingIndex) ? sources[playingIndex].guest : null;
+    liveHeldTag = null;
+    liveOrder = liveOrder.filter(function (tag) {
+      var keep = !!liveLists[tag] && tag !== activeTag() && !!sourceOfTag(tag) && (isExpanded(tag) || tag === playingTag);
+      if (!keep) delete liveLists[tag];
+      else if (!isExpanded(tag)) liveHeldTag = tag;
+      return keep;
+    });
+  }
+  // A closed list kept only for the channel playing from it is released once
+  // playback moves elsewhere or stops: checked after a switch settles, never
+  // per key press, and only while such a list exists.
+  var liveHeldTag = null; var liveHeldTimer = null;
+  function checkHeldList() {
+    if (liveHeldTag === null) return;
+    clearTimeout(liveHeldTimer);
+    liveHeldTimer = setTimeout(function () {
+      liveHeldTimer = null;
+      if (liveHeldTag === null || (playingIndex !== null && isListed(playingIndex) && sources[playingIndex].guest === liveHeldTag)) return;
+      if (switchPending) { checkHeldList(); return; }
+      refreshGuests();
+    }, 1500);
+  }
   function attachGuests() {
-    dropGuests(); nativeCount = sources.length;
+    releaseClosedLists();
+    dropGuests(); nativeCount = sources.length; listStart = nativeCount; liveBlocks = Object.create(null); liveAttached = '';
     if (sourceMode !== 'playlist' || !entryKeys || entryKeys.length !== nativeCount) return;
     var guests = []; var seen = Object.create(null);
     sourceList.forEach(function (item) {
@@ -155,29 +227,179 @@
         guests.push({ name: String(saved.n || ''), group: String(saved.g || ''), poster: typeof saved.l === 'string' ? saved.l : '', url: saved.u, guest: ns || 'main', guestName: String(item.name || ''), hlsUrl: typeof saved.h === 'string' ? saved.h : '' });
       });
     });
-    if (!guests.length) return;
-    sources = sources.concat(guests);
+    listStart = nativeCount + guests.length;
+    var lists = liveOrder.filter(function (tag) { return liveLists[tag].entries.length > 0; });
+    if (!guests.length && !lists.length) return;
+    sources = sources.concat.apply(sources, [guests].concat(lists.map(function (tag) { return liveLists[tag].entries; })));
     // Live section code (1) with a counter above the 32-bit entry hash range used by providers' keys.
     var keys = new Float64Array(sources.length); keys.set(entryKeys);
-    for (var index = nativeCount; index < sources.length; index += 1) { keys[index] = 4294967296 * 1.5 + (index - nativeCount); favorites[index] = true; }
+    for (var index = nativeCount; index < sources.length; index += 1) { keys[index] = 4294967296 * 1.5 + (index - nativeCount); if (index < listStart) favorites[index] = true; }
     entryKeys = keys;
+    var at = listStart;
+    lists.forEach(function (tag) {
+      var entries = liveLists[tag].entries; var block = { all: new Array(entries.length), byGroup: Object.create(null) };
+      for (var offset = 0; offset < entries.length; offset += 1) {
+        var own = at + offset; var group = entries[offset].group || ''; block.all[offset] = own;
+        (block.byGroup[group] || (block.byGroup[group] = [])).push(own);
+      }
+      liveBlocks[tag] = block; at += entries.length; liveAttached += tag + ':' + entries.length + ' ';
+    });
   }
-  function guestSignature() { var urls = []; for (var index = nativeCount; index < sources.length; index += 1) if (isGuest(index)) urls.push(sources[index].url); return urls.join(' '); }
+  function guestSignature() { var urls = []; for (var index = nativeCount; index < listStart && index < sources.length; index += 1) urls.push(sources[index].url); return urls.join(' ') + '\u0001' + liveAttached; }
+  function guestIdentity(index) { var entry = index !== null && index >= nativeCount ? sources[index] : null; return entry && entry.guest ? { guest: entry.guest, list: !!entry.guestList, group: entry.group || '', url: entry.url } : null; }
+  function findGuest(identity) {
+    for (var index = nativeCount; index < sources.length; index += 1) { var entry = sources[index]; if (entry.url === identity.url && entry.guest === identity.guest && !!entry.guestList === identity.list && (entry.group || '') === identity.group) return index; }
+    return -1;
+  }
+  function groupButton(key) { return Array.prototype.find.call($('groups').querySelectorAll('.group-button'), function (button) { return button.dataset.group === key; }) || null; }
   function refreshGuests() {
     if (sourceMode !== 'playlist' || !activePlaylistUrl) return;
-    var before = guestSignature(); var playingGuest = playingIndex !== null && isGuest(playingIndex);
+    var before = guestSignature(); var playing = guestIdentity(playingIndex); var chosen = guestIdentity(selected); var oldSelected = selected;
     attachGuests();
     if (guestSignature() === before) return;
-    // Guest indexes moved: nothing queued or listed may point at the old ones.
-    cancelSwitch(); if (watchChannels !== null) closeWatchChannels();
-    if (playingGuest || (playingIndex !== null && playingIndex >= sources.length)) stop();
+    // Guest indexes moved: the playing and selected channels are found again
+    // by provider and link; anything queued for an old index is dropped.
+    var focusedGroup = $('groups').contains(document.activeElement) ? document.activeElement.dataset.group : null;
+    var focusedChannel = $('channels').contains(document.activeElement);
+    if (watchChannels !== null) closeWatchChannels();
+    var found = chosen ? findGuest(chosen) : -1; if (chosen) selected = found >= 0 ? found : 0;
+    // A queued arrow press (always to the selected channel) follows it to its new index.
+    if (switchPending && selected !== oldSelected) {
+      if (found >= 0) { scheduler.request({ index: selected, requestedAt: performance.now(), retry: false }); if (announcementIndex === oldSelected) announcementIndex = selected; }
+      else cancelSwitch();
+    }
+    if (playing) {
+      var moved = findGuest(playing);
+      if (moved < 0) stop();
+      else if (moved !== playingIndex) { if (reconnect.index === playingIndex) reconnect.index = moved; if (lastConfirmIndex === playingIndex) lastConfirmIndex = moved; playingIndex = moved; }
+    } else if (playingIndex !== null && playingIndex >= sources.length) stop();
     catalogViewRevision += 1; favoritesRevision += 1; renderGroups(); renderChannels();
+    if (focusedGroup !== null) { var again = groupButton(focusedGroup); if (again) again.focus(); else focusActiveGroup(); }
+    else if (focusedChannel && !watchMode) focusSelected();
+  }
+  // ---- Provider lists ----
+  function releaseProviderLists() { listGeneration += 1; liveLists = Object.create(null); liveLoading = Object.create(null); liveOrder = []; liveBlocks = Object.create(null); liveAttached = ''; }
+  function renderGroupsKeepFocus() {
+    var focused = $('groups').contains(document.activeElement) ? document.activeElement.dataset.group : null;
+    var before = activeGroup; renderGroups();
+    if (activeGroup !== before) { channelWindowStart = 0; renderChannels(); }
+    if (focused !== null) { var again = groupButton(focused); if (again) again.focus(); else focusActiveGroup(); }
+  }
+  function loadOpenLists() { sourceList.forEach(function (item) { var tag = tagOf(item); if (tag !== activeTag() && isExpanded(tag)) loadProviderList(tag); }); }
+  function loadProviderList(tag) {
+    var source = sourceOfTag(tag);
+    if (!source || tag === activeTag() || liveLists[tag] || ['loading', 'building', 'missing', 'empty'].indexOf(liveLoading[tag]) >= 0) return;
+    var generation = listGeneration; liveLoading[tag] = 'loading';
+    catalogStore.loadMeta([LIVE_LIST_KEY], nsOfTag(tag)).then(function (result) {
+      if (generation !== listGeneration || unloading) return;
+      var record = (result.records || {})[LIVE_LIST_KEY];
+      if (record && Array.isArray(record.list) && sameAccount(record.source, source.url)) { delete liveLoading[tag]; useProviderList(tag, source, record.list, record.transport === 'hls'); return; }
+      if (result.state !== 'complete') { liveLoading[tag] = 'failed'; renderGroupsKeepFocus(); return; }
+      buildProviderList(tag, source, generation);
+    });
+  }
+  function useProviderList(tag, source, list, hls) {
+    if (!isExpanded(tag) || tag === activeTag() || !sourceOfTag(tag)) return;
+    var entries = []; var groups = []; var known = Object.create(null); var name = String(source.name || '');
+    list.forEach(function (item) {
+      if (!item || typeof item.u !== 'string') return;
+      var group = String(item.g || '');
+      if (group && !known[group]) { known[group] = true; groups.push(group); }
+      entries.push({ name: String(item.n || ''), group: group, poster: typeof item.l === 'string' ? item.l : '', url: item.u, guest: tag, guestName: name, guestList: true });
+    });
+    liveLists[tag] = { entries: entries, groups: groups, labels: api.groupDisplayNames(groups), hls: !!hls, playlist: source.url };
+    if (!entries.length) liveLoading[tag] = 'empty';
+    if (liveOrder.indexOf(tag) < 0) liveOrder.push(tag);
+    refreshGuests(); renderGroupsKeepFocus(); applyPendingProviderView(tag);
+  }
+  // A provider saved before this version has no copy yet: its saved
+  // catalogue is read once, a batch at a time, keeping live channels only.
+  // Small batches with a pause let the collector keep up: on desktop Chromium
+  // with 330k items the transient heap was ~29 MB paced versus ~77 MB for a
+  // full load (about 3 s instead of 0.3 s).
+  var pacedStore = window.LGCatalogStore.createStore({ loadBatchChunks: 4, yieldTask: function () { return new Promise(function (resolve) { setTimeout(resolve, 16); }); } });
+  function buildProviderList(tag, source, generation) {
+    if (playlistRunning) { liveLoading[tag] = 'busy'; renderGroupsKeepFocus(); return; }
+    var ns = nsOfTag(tag); liveLoading[tag] = 'building'; renderGroupsKeepFocus();
+    Promise.all([pacedStore.loadPicked(ns, function (entry) {
+      if (!entry || typeof entry.url !== 'string') return null;
+      var key = typeof entry.k === 'number' ? entry.k : api.entryKey(entry.url); var code = Math.floor(key / 4294967296); if (code > 3) code -= 3;
+      return code === 1 ? { name: String(entry.name || ''), group: String(entry.group || ''), poster: typeof entry.poster === 'string' ? entry.poster : '', url: entry.url, k: key } : null;
+    }), catalogStore.loadMeta(['customization'], ns)]).then(function (loaded) {
+      if (generation !== listGeneration || unloading) return;
+      var saved = loaded[0];
+      if (saved.state === 'empty') { liveLoading[tag] = 'missing'; renderGroupsKeepFocus(); return; }
+      if (saved.state !== 'complete') { liveLoading[tag] = 'failed'; renderGroupsKeepFocus(); return; }
+      var record = (loaded[1].records || {}).customization;
+      var own = normalizeCustomization(record && sameAccount(record.source, saved.source) ? record : null);
+      var entries = saved.entries; var keys = new Float64Array(entries.length);
+      var hidden = new Set(own.hidden); var hiddenTv = new Set(saved.hiddenGroups && saved.hiddenGroups.tv || []);
+      entries.forEach(function (entry, index) { keys[index] = entry.k; if (own.names[entry.k]) entry.name = own.names[entry.k]; });
+      var order = api.buildDisplayOrder(entries, function () { return 'tv'; }, { keys: keys, custom: own, orderGroups: api.orderedCatalogGroups }).tv.order || [];
+      var list = [];
+      for (var position = 0; position < order.length; position += 1) { var entry = entries[order[position]]; if (!hidden.has(entry.k) && !hiddenTv.has(entry.group)) list.push({ n: entry.name, g: entry.group, l: entry.poster, u: entry.url }); }
+      var info = { revision: saved.revision, transport: saved.liveTransport, count: list.length }; liveInfo[ns] = info;
+      catalogStore.saveMeta([{ key: LIVE_LIST_KEY, source: saved.source, revision: saved.revision, transport: saved.liveTransport, list: list }, { key: LIVE_INFO_KEY, revision: info.revision, transport: info.transport, count: info.count }], null, ns);
+      delete liveLoading[tag]; useProviderList(tag, source, list, saved.liveTransport === 'hls');
+    });
+  }
+  function toggleProvider(tag) {
+    if (editSession || moveState || selectState) { showOrganizeStatus('أنهِ التعديل أولًا: رجوع للحفظ أو الإلغاء.'); return; }
+    var open = !isExpanded(tag); folds[tag] = open; saveFolds();
+    if (tag !== activeTag()) { if (open) loadProviderList(tag); refreshGuests(); }
+    renderGroupsKeepFocus(); saveViewState(false);
+  }
+  function retryProviderList(tag) {
+    if (liveLoading[tag] !== 'failed' && liveLoading[tag] !== 'busy') return;
+    delete liveLoading[tag]; loadProviderList(tag); renderGroupsKeepFocus();
+  }
+  // The active provider's copy, rewritten when its catalogue, link type or
+  // customization changed; never while the owner is pressing keys.
+  var LIVE_DIRTY_KEY = 'lg-stream-live-dirty-v1';
+  function liveDirty(ns) { try { return localStorage.getItem(localKey(LIVE_DIRTY_KEY, ns)) === '1'; } catch (_) { return false; } }
+  function markLiveDirty(ns, dirty) { try { if (dirty) localStorage.setItem(localKey(LIVE_DIRTY_KEY, ns), '1'); else localStorage.removeItem(localKey(LIVE_DIRTY_KEY, ns)); } catch (_) {} }
+  function scheduleLiveSnapshot(force) {
+    if (force) { liveSnapshotForce = true; if (activePlaylistUrl) markLiveDirty(activeNs, true); }
+    clearTimeout(liveSnapshotTimer); liveSnapshotTimer = setTimeout(writeLiveSnapshot, 4000);
+  }
+  function liveSnapshotReady() { return sourceMode === 'playlist' && !!activePlaylistUrl && !!activeCatalogRevision && nativeCount > 0 && sources.length >= nativeCount && !!displayOrder && !!displayOrder.tv; }
+  function writeLiveSnapshot(now) {
+    liveSnapshotTimer = null;
+    if ((unloading && !now) || !liveSnapshotReady()) return;
+    if (!now && (playlistRunning || switchPending || document.hidden || Date.now() - lastUserActivityAt < 2000)) { scheduleLiveSnapshot(false); return; }
+    var ns = activeNs; var info = liveInfo[ns];
+    if (!liveSnapshotForce && !liveDirty(ns) && info && info.revision === activeCatalogRevision && info.transport === liveTransport) return;
+    liveSnapshotForce = false;
+    var order = displayOrder.tv.order || []; var list = [];
+    for (var position = 0; position < order.length; position += 1) {
+      var index = order[position]; if (index >= nativeCount || !entryVisible(index)) continue;
+      var entry = sources[index]; list.push({ n: entry.name, g: entry.group || '', l: entry.poster || '', u: entry.url });
+    }
+    liveInfo[ns] = { revision: activeCatalogRevision, transport: liveTransport, count: list.length };
+    catalogStore.saveMeta([{ key: LIVE_LIST_KEY, source: activePlaylistUrl, revision: activeCatalogRevision, transport: liveTransport, list: list }, { key: LIVE_INFO_KEY, revision: activeCatalogRevision, transport: liveTransport, count: list.length }], null, ns).then(function (result) { if (result.state === 'complete' && !liveSnapshotForce) markLiveDirty(ns, false); });
+  }
+  // Before the active catalogue goes away: a pending write happens now. When
+  // the catalogue is already gone, a changed copy is removed instead, so the
+  // other providers' view rebuilds it from the saved catalogue.
+  function flushLiveSnapshot() {
+    var pending = liveSnapshotTimer !== null; clearTimeout(liveSnapshotTimer); liveSnapshotTimer = null;
+    if (!activePlaylistUrl) return;
+    var ns = activeNs; var info = liveInfo[ns];
+    var stale = liveSnapshotForce || liveDirty(ns) || (pending && !(info && info.revision === activeCatalogRevision && info.transport === liveTransport));
+    if (!stale) return;
+    if (liveSnapshotReady()) { writeLiveSnapshot(true); return; }
+    liveSnapshotForce = false; liveInfo[ns] = null;
+    catalogStore.saveMeta([], [LIVE_LIST_KEY, LIVE_INFO_KEY], ns).then(function (result) { if (result.state === 'complete') markLiveDirty(ns, false); });
+  }
+  function listedHls(entry) {
+    var list = liveLists[entry.guest]; if (!list || !list.hls) return '';
+    var hls = api.nativeHlsSource(entry.url, list.playlist); return hls !== entry.url ? hls : '';
   }
   // Favorites order: each own favorite, then the other providers' channels of
   // the same name (so Up/Down moves straight to the backup), then the rest.
   function favoriteMatchName(name) { return String(name || '').toLowerCase().replace(/^\s*[a-z]{2,3}\s*[|:]/, '').replace(/\b(?:sd|hd|fhd|uhd|4k|8k|hevc|h265|raw|backup|vip|sports?|\d{3,4}p?)\b/g, ' ').replace(/[^0-9a-z\u0600-\u06ff]+/g, ''); }
   function favoritesOrder() {
-    if (!sources.length || !isGuest(sources.length - 1)) return null;
+    if (!hasGuests()) return null;
     var own = []; var guests = [];
     Object.keys(favorites).forEach(function (key) { var index = Number(key); if (sources[index]) (isGuest(index) ? guests : own).push(index); });
     own.sort(function (a, b) { return a - b; }); guests.sort(function (a, b) { return a - b; });
@@ -273,9 +495,11 @@
     LGI18n.text($('status'), 'جارٍ إعادة الاتصال… (' + reconnect.consecutive + '/' + RECONNECT_DELAYS.length + ')');
     reconnect.timer = setTimeout(function () {
       reconnect.timer = null;
-      if (playingIndex !== index || !retryablePlayback() || document.hidden || unloading) return;
+      // reconnect.index follows the channel if a provider list moved it meanwhile.
+      var target = reconnect.index;
+      if (target === null || playingIndex !== target || !retryablePlayback() || document.hidden || unloading) return;
       reconnect.lastAttemptAt = Date.now();
-      scheduler.immediate({ index: index, requestedAt: performance.now(), retry: true, auto: true });
+      scheduler.immediate({ index: target, requestedAt: performance.now(), retry: true, auto: true });
     }, delay);
     return true;
   }
@@ -351,10 +575,13 @@
   }
   function visibleIndexes() {
     if (watchChannels !== null) return watchChannels;
-    var cacheKey = [catalogViewRevision, activeSection === 'favorites' ? favoritesRevision : 0, activeSection, activeGroup, activeCategory, contentSort, sortReverse, contentSort === 'rating' ? sortRevision : 0].join('\u0001');
+    var cacheKey = [catalogViewRevision, activeSection === 'favorites' ? favoritesRevision : 0, activeSection, activeGroup, activeCategory, contentSort, sortReverse, contentSort === 'rating' || contentSort === 'quality' ? sortRevision : 0].join('\u0001');
     if (cacheKey === visibleCacheKey) return visibleCache;
-    var ownSection = sectionIndex();
-    var indexes = activeGroup === NEW_GROUP ? ownSection.fresh : activeGroup ? (ownSection.byGroup[activeGroup] || []) : ownSection.all;
+    // Another provider's group lists its own channels (listed guests).
+    var listed = activeSection === 'tv' ? parseProviderKey(activeGroup) : null;
+    var block = listed ? liveBlocks[listed.tag] : null;
+    var ownSection = listed ? null : sectionIndex();
+    var indexes = listed ? (!block ? [] : listed.group === null ? block.all : (block.byGroup[listed.group] || [])) : activeGroup === NEW_GROUP ? ownSection.fresh : activeGroup ? (ownSection.byGroup[activeGroup] || []) : ownSection.all;
     if ((activeSection === 'movies' || activeSection === 'series') && contentSort !== 'provider') {
       if (contentSort === 'alpha') {
         indexes = indexes.slice();
@@ -365,10 +592,12 @@
         });
       } else {
         // Each sort value is computed once per item, not once per comparison.
-        var keyed = indexes.map(function (index) { return { index: index, value: sortValue(index, contentSort) }; });
+        var byRating = contentSort === 'rating';
+        var keyed = indexes.map(function (index) { if (!byRating) return { index: index, value: sortValue(index, contentSort), tier: 0 }; var rating = bestRating(index); var value = rating ? Number(rating.value) || null : null; return { index: index, value: value, tier: value !== null && rating.kind === 'provider' ? 1 : 0 }; });
         keyed.sort(function (a, b) {
           if (a.value === null && b.value === null) return a.index - b.index;
           if (a.value === null) return 1; if (b.value === null) return -1;
+          if (a.tier !== b.tier) return a.tier - b.tier;
           return (sortReverse ? a.value - b.value : b.value - a.value) || a.index - b.index;
         });
         indexes = keyed.map(function (item) { return item.index; });
@@ -385,6 +614,7 @@
     if (sort === 'year') return itemYear(index) || null;
     if (sort === 'rating') { var rating = bestRating(index); return rating ? Number(rating.value) || null : null; }
     if (sort === 'added') return Number(entry.added) || Date.parse(entry.added) || null;
+    if (sort === 'quality') { var score = api.qualityScore(itemQuality(index)); if (score === null) return null; var rated = bestRating(index); return score + (rated ? Math.min(10, Number(rated.value) || 0) / 11 : 0); }
     if (sort === 'newest') return entryKeys && entryKeys.length === sources.length ? api.providerSerial(entryKeys[index]) : null;
     return null;
   }
@@ -545,11 +775,31 @@
       button.classList.toggle('active', button.dataset.section === activeSection);
     });
   }
+  // Another provider's group and channel: provider tag, group name and the
+  // channel's numeric key (never its link).
+  var pendingProviderView = null;
+  function providerViewState() {
+    var listed = activeSection === 'tv' ? parseProviderKey(activeGroup) : null;
+    if (!listed) return pendingProviderView && activeGroup === '' ? pendingProviderView : undefined;
+    var entry = isListed(selected) && sources[selected].guest === listed.tag ? sources[selected] : null;
+    return { tag: listed.tag, group: listed.group, key: entry ? api.entryKey(entry.url) : null };
+  }
+  function applyPendingProviderView(tag) {
+    var view = pendingProviderView; if (!view || view.tag !== tag) return; pendingProviderView = null;
+    var block = liveBlocks[tag];
+    if (activeSection !== 'tv' || activeGroup !== '' || !block || (view.group !== null && !block.byGroup[view.group])) return;
+    var focusChannels = $('channels').contains(document.activeElement) || document.activeElement === document.body;
+    activeGroup = providerKey(tag, view.group); var list = visibleIndexes(); var at = -1;
+    if (typeof view.key === 'number') for (var position = 0; position < list.length; position += 1) if (api.entryKey(sources[list[position]].url) === view.key) { at = position; break; }
+    if (at >= 0) selected = list[at];
+    channelWindowStart = Math.max(0, at - 4); renderGroups(); renderChannels();
+    if (focusChannels && !watchMode && at >= 0) focusSelected();
+  }
   function saveViewState(detailsOpen) {
     if (!activeCatalogRevision || !sources.length) return;
     try {
       // Persist the provider-order index so existing saved views survive display reordering.
-      localStorage.setItem(localKey(VIEW_KEY), JSON.stringify({ revision: activeCatalogRevision, section: activeSection, category: activeCategory, filterVersion: 3, groupIndex: sectionIndex().groups.indexOf(activeGroup), favoriteGroup: activeSection === 'favorites' ? activeGroup : undefined, sort: contentSort, sortReverse: sortReverse, selected: isGuest(selected) ? 0 : selected, favorites: Object.keys(favorites).map(Number).filter(function (index) { return !isGuest(index); }), channelWindowStart: watchChannels === null ? channelWindowStart : watchChannelsWindow, contentWindowStart: contentWindowStart, groupScrollTop: $('groups').scrollTop, channelScrollTop: $('channels').scrollTop, contentScrollTop: $('movie-browser').scrollTop, detailsOpen: !!detailsOpen }));
+      localStorage.setItem(localKey(VIEW_KEY), JSON.stringify({ revision: activeCatalogRevision, section: activeSection, category: activeCategory, filterVersion: 3, groupIndex: sectionIndex().groups.indexOf(activeGroup), favoriteGroup: activeSection === 'favorites' ? activeGroup : undefined, sort: contentSort, sortReverse: sortReverse, selected: isGuest(selected) ? 0 : selected, favorites: Object.keys(favorites).map(Number).filter(function (index) { return !isGuest(index); }), channelWindowStart: watchChannels === null ? channelWindowStart : watchChannelsWindow, contentWindowStart: contentWindowStart, providerView: providerViewState(), groupScrollTop: $('groups').scrollTop, channelScrollTop: $('channels').scrollTop, contentScrollTop: $('movie-browser').scrollTop, detailsOpen: !!detailsOpen }));
     } catch (_) {}
   }
   function scheduleViewSave() { if (unloading) return; clearTimeout(viewTimer); viewTimer = setTimeout(function () { saveViewState(detailsIndex !== null); }, 120); }
@@ -617,14 +867,16 @@
     var state = readViewState(revision);
     activeSection = state && ['tv', 'movies', 'series', 'favorites'].indexOf(state.section) >= 0 ? state.section : 'tv';
     if (state && Array.isArray(state.favorites)) state.favorites.forEach(function (index) { if (sources[index]) favorites[index] = true; });
-    nativeCount = sources.length; reconcileFavoriteSnapshot(); attachGuests();
+    nativeCount = sources.length; reconcileFavoriteSnapshot(); attachGuests(); loadOpenLists(); scheduleLiveSnapshot(false); scheduleQualityPrefetch(30000);
     activeCategory = state && categories.some(function (item) { return item[0] === state.category; }) ? state.category : 'all';
     categoryPositions = {};
     var groups = sectionIndex().groups;
     activeGroup = (state && (activeSection !== 'tv' || activeCategory === 'all' || state.filterVersion === 3) && (activeSection === 'favorites' && typeof state.favoriteGroup === 'string' ? (groups.indexOf(state.favoriteGroup) >= 0 ? state.favoriteGroup : '') : state.groupIndex >= 0 && groups[state.groupIndex] ? groups[state.groupIndex] : '')) || '';
-    contentSort = state && ['provider', 'newest', 'year', 'rating', 'added', 'alpha'].indexOf(state.sort) >= 0 ? state.sort : 'provider';
+    contentSort = state && ['provider', 'newest', 'year', 'rating', 'quality', 'added', 'alpha'].indexOf(state.sort) >= 0 ? state.sort : 'provider';
     sortReverse = !!(state && state.sortReverse) && REVERSIBLE_SORTS.indexOf(contentSort) >= 0;
     selected = state ? Number(state.selected) || 0 : 0; channelWindowStart = state ? Number(state.channelWindowStart) || 0 : 0; contentWindowStart = state ? Number(state.contentWindowStart) || 0 : 0;
+    var savedProvider = state && state.providerView;
+    pendingProviderView = savedProvider && typeof savedProvider.tag === 'string' && savedProvider.tag !== activeTag() && sourceOfTag(savedProvider.tag) && isExpanded(savedProvider.tag) && (savedProvider.group === null || typeof savedProvider.group === 'string') ? { tag: savedProvider.tag, group: savedProvider.group, key: typeof savedProvider.key === 'number' ? savedProvider.key : null } : null;
     pendingViewState = state; renderPrimary(); renderGroups(); renderChannels();
     if (state) requestAnimationFrame(function () { $('groups').scrollTop = Number(state.groupScrollTop) || 0; $('channels').scrollTop = Number(state.channelScrollTop) || 0; $('movie-browser').scrollTop = Number(state.contentScrollTop) || 0; });
     renderSourceCard();
@@ -729,8 +981,8 @@
     activeCategory = categories.some(function (item) { return item[0] === state.category; }) ? state.category : 'all';
     activeSection = state.section; contentSort = state.sort; favorites = {}; favoritesRevision += 1;
     var favoriteUrls = {}; state.favoriteUrls.forEach(function (url) { favoriteUrls[url] = true; });
-    sources.forEach(function (entry, index) { if (entry.guest || favoriteUrls[entry.url]) favorites[index] = true; });
-    reconcileFavoriteSnapshot();
+    sources.forEach(function (entry, index) { if ((entry.guest && !entry.guestList) || favoriteUrls[entry.url]) favorites[index] = true; });
+    reconcileFavoriteSnapshot(); scheduleQualityPrefetch(30000);
     activeGroup = state.group; selected = Math.max(0, sources.findIndex(function (entry) { return entry.url === state.selectedUrl; }));
     contentWindowStart = state.contentWindowStart; channelWindowStart = state.channelWindowStart; renderPrimary(); renderGroups(); renderChannels(); saveViewState(state.detailsOpen);
     if (shouldFocus === false || document.hidden || unloading || !setup.hidden || !searchPanel.hidden || !myListPanel.hidden || !speedPanel.hidden || !diagnostics.hidden || !$('group-manager').hidden || extraDialog()) return;
@@ -739,7 +991,6 @@
   function sectionGroups() {
     return sectionIndex().orderedGroups;
   }
-  function groupKeys() { return [''].concat(sectionIndex().fresh.length ? [NEW_GROUP] : [], sectionGroups()); }
   function arabicChannelName(index, group) { return entrySection(index) === 'tv' && sources[index].originalName === undefined ? api.compactChannelName(sources[index].name, group === undefined ? activeGroup : group) : ''; }
   function setHiddenGroups(value) {
     ['tv', 'movies', 'series'].forEach(function (section) {
@@ -777,7 +1028,7 @@
     }
     var counts = new Map();
     sources.forEach(function (entry, index) {
-      if (entrySection(index) !== managedSection) return;
+      if (isGuest(index) || entrySection(index) !== managedSection) return;
       var name = entry.group || ''; counts.set(name, (counts.get(name) || 0) + 1);
     });
     var originalGroups = Array.from(counts.keys());
@@ -842,7 +1093,7 @@
       groupSettingsSaving = false;
       if (unloading) return;
       if (result.state === 'complete' && source === activePlaylistUrl) {
-        setHiddenGroups(next); catalogViewRevision += 1;
+        setHiddenGroups(next); catalogViewRevision += 1; scheduleLiveSnapshot(true);
         if (playingIndex !== null && !entryVisible(playingIndex)) stop();
         renderGroups(); renderChannels(); saveViewState(false);
         LGI18n.text($('manager-status'), index < 0 ? 'أُخفيت المجموعة. عناصرها محفوظة ويمكن إظهارها مجددًا.' : 'ظهرت المجموعة من جديد.');
@@ -868,35 +1119,90 @@
     if (!$('manager-visibility').hidden) { $('manager-status').textContent = ''; showManagerView(false); $('manage-visibility').focus(); return; }
     $('group-manager').hidden = true; managedGroups = []; $('managed-groups').replaceChildren(); if (!returnToSettings()) $('setup-button').focus();
   }
+  // Rows of the groups panel. With more than one saved provider, Live TV
+  // shows one folding header per provider (saved name and channel count): the
+  // active one holds the usual rows, another one its listed groups.
+  function nativeGroupItems() {
+    var index = sectionIndex();
+    var sectionLabels = { tv: 'كل قنوات البث', movies: 'كل الأفلام', series: 'كل المسلسلات', favorites: 'كل المفضلة' };
+    return [{ key: '', raw: '', text: activeSection === 'tv' && activeCategory !== 'all' ? 'كل قنوات التصنيف' : sectionLabels[activeSection] }].concat(index.fresh.length ? [{ key: NEW_GROUP, fresh: index.fresh.length }] : [], sectionGroups().map(function (group) { return { key: group, raw: group, text: group, label: index.groupLabels.get(group) }; }));
+  }
+  function groupItems(native) {
+    native = native || nativeGroupItems();
+    if (!providerSections()) return native;
+    var items = []; var own = activeTag();
+    sourceList.forEach(function (source) {
+      var tag = tagOf(source); var open = isExpanded(tag); var list = liveLists[tag]; var block = liveBlocks[tag]; var info = liveInfo[nsOf(source)];
+      var count = tag === own ? sectionIndex().all.length : block ? block.all.length : info ? info.count : null;
+      items.push({ key: PROVIDER_HEADER + tag, header: true, name: source.name, open: open, count: count });
+      if (!open) return;
+      if (tag === own) { native.forEach(function (item) { items.push(Object.assign({ nested: true }, item)); }); return; }
+      if (!block || !list) { items.push({ key: PROVIDER_STATUS + tag, status: liveLoading[tag] || 'loading' }); return; }
+      items.push({ key: providerKey(tag, null), raw: '', text: 'كل قنوات المصدر', nested: true });
+      list.groups.forEach(function (group) { items.push({ key: providerKey(tag, group), raw: group, text: group, label: list.labels.get(group), nested: true }); });
+    });
+    return items;
+  }
+  function groupKeys() { return groupItems().map(function (item) { return item.key; }); }
+  function groupAvailable(key, native) {
+    if (isFoldKey(key)) return false;
+    var listed = parseProviderKey(key);
+    if (listed) { var block = liveBlocks[listed.tag]; return providerSections() && !!block && (listed.group === null || !!block.byGroup[listed.group]); }
+    return native.some(function (item) { return item.key === key; });
+  }
+  var PROVIDER_STATES = {
+    loading: 'جارٍ تحميل قنوات المصدر…',
+    building: 'جارٍ تجهيز قائمة قنوات هذا المصدر لأول مرة…',
+    failed: 'تعذر تحميل قنوات المصدر — اضغط موافق لإعادة المحاولة',
+    busy: 'يتعذر التجهيز أثناء تحديث القائمة — اضغط موافق بعد انتهائه',
+    missing: 'لا توجد قائمة محفوظة لهذا المصدر — فعّله مرة واحدة لتظهر قنواته هنا',
+    empty: 'لا توجد قنوات بث في هذا المصدر'
+  };
   function renderGroups() {
     renderCategories();
-    var groups = sectionGroups();
-    var sectionLabels = { tv: 'كل قنوات البث', movies: 'كل الأفلام', series: 'كل المسلسلات', favorites: 'كل المفضلة' };
-    var fresh = sectionIndex().fresh;
-    var items = [['', activeSection === 'tv' && activeCategory !== 'all' ? 'كل قنوات التصنيف' : sectionLabels[activeSection]]].concat(fresh.length ? [[NEW_GROUP, 'جديد']] : [], groups.map(function (group) { return [group, group]; }));
-    if (!items.some(function (item) { return item[0] === activeGroup; })) activeGroup = '';
-    var activePosition = Math.max(0, items.findIndex(function (item) { return item[0] === activeGroup; }));
+    var native = nativeGroupItems(); var items = groupItems(native); var fresh = sectionIndex().fresh;
+    if (!groupAvailable(activeGroup, native)) activeGroup = '';
+    var activePosition = items.findIndex(function (item) { return item.key === activeGroup; });
+    // A closed header stands for the active group inside it.
+    var holder = null;
+    if (activePosition < 0 && items.length && items[0].header) {
+      var listed = parseProviderKey(activeGroup); holder = PROVIDER_HEADER + (listed ? listed.tag : activeTag());
+      activePosition = items.findIndex(function (item) { return item.key === holder; });
+    }
+    activePosition = Math.max(0, activePosition);
     groupWindowStart = Math.max(0, Math.min(groupWindowStart, Math.max(0, items.length - groupWindowSize)));
     if (activePosition < groupWindowStart || activePosition >= groupWindowStart + groupWindowSize) {
       groupWindowStart = Math.max(0, Math.min(activePosition - 4, Math.max(0, items.length - groupWindowSize)));
     }
     $('groups').replaceChildren();
     items.slice(groupWindowStart, groupWindowStart + groupWindowSize).forEach(function (item) {
-      var button = document.createElement('button'); button.type = 'button'; button.className = 'group-button' + (item[0] === activeGroup ? ' active' : '');
-      button.dataset.group = item[0];
-      if (selectState && selectState.kind === 'group' && selectState.items.has(item[0])) markSelected(button, true);
-      if (moveState && moveState.kind === 'group' && moveState.items.indexOf(item[0]) >= 0) button.classList.add('is-moving');
-      if (item[0] === NEW_GROUP) { button.classList.add('new-group'); LGI18n.text(button, 'جديد (' + fresh.length + ')'); }
-      else LGI18n.provider(button, item[0], item[1], sectionIndex().groupLabels.get(item[0]));
+      var button = document.createElement('button'); button.type = 'button'; button.className = 'group-button' + (item.key === activeGroup || item.key === holder ? ' active' : '') + (item.nested ? ' nested-group' : '');
+      button.dataset.group = item.key;
+      if (item.header) {
+        button.classList.add('provider-header', 'ui-text'); button.setAttribute('aria-expanded', String(item.open));
+        var name = document.createElement('span'); name.className = 'provider-name'; LGI18n.provider(name, item.name, DEFAULT_SOURCE_NAME); button.appendChild(name);
+        if (item.count !== null) { var count = document.createElement('span'); count.className = 'provider-count'; LGI18n.text(count, countText(item.count, 'channel')); button.appendChild(count); }
+      } else if (item.status) {
+        button.classList.add('provider-status', 'ui-text'); LGI18n.text(button, PROVIDER_STATES[item.status] || PROVIDER_STATES.loading);
+      } else {
+        if (selectState && selectState.kind === 'group' && selectState.items.has(item.key)) markSelected(button, true);
+        if (moveState && moveState.kind === 'group' && moveState.items.indexOf(item.key) >= 0) button.classList.add('is-moving');
+        if (item.key === NEW_GROUP) { button.classList.add('new-group'); LGI18n.text(button, 'جديد (' + fresh.length + ')'); }
+        else { if (!item.raw) button.classList.add('ui-text'); LGI18n.provider(button, item.raw, item.text, item.label); }
+      }
       button.addEventListener('focus', function (event) {
         event.currentTarget.scrollIntoView({ block: 'nearest' });
-        if (activeGroup === event.currentTarget.dataset.group) return;
-        activeGroup = event.currentTarget.dataset.group; contentWindowStart = 0; channelWindowStart = 0;
+        var key = event.currentTarget.dataset.group;
+        if (isFoldKey(key) || activeGroup === key) return;
+        pendingProviderView = null; activeGroup = key; contentWindowStart = 0; channelWindowStart = 0;
         Array.prototype.forEach.call($('groups').querySelectorAll('.group-button'), function (own) { own.classList.toggle('active', own === event.currentTarget); });
         renderChannels(); saveViewState(false);
       });
       button.addEventListener('click', function (event) {
-        activeGroup = event.currentTarget.dataset.group; contentWindowStart = 0; channelWindowStart = 0; renderGroups(); renderChannels(); saveViewState(false);
+        var key = event.currentTarget.dataset.group;
+        if (key.charAt(0) === PROVIDER_HEADER) { toggleProvider(key.slice(1)); return; }
+        if (key.charAt(0) === PROVIDER_STATUS) { retryProviderList(key.slice(1)); return; }
+        activeGroup = key; contentWindowStart = 0; channelWindowStart = 0; renderGroups(); renderChannels(); saveViewState(false);
         var first = (activeSection === 'movies' || activeSection === 'series') ? $('movie-grid').querySelector('.movie-card') : $('channels').querySelector('.channel-button');
         if (first) first.focus();
       });
@@ -930,7 +1236,7 @@
     $('movie-browser').hidden = !cards;
     $('empty-state').hidden = cards || playingIndex !== null;
     if (!cards) { unfoldGrid(); return; }
-    LGI18n.text($('movie-count'), indexes.length + (activeSection === 'movies' ? ' فيلم' : ' مسلسل'));
+    LGI18n.text($('movie-count'), countText(indexes.length, activeSection === 'movies' ? 'movie' : 'series'));
     if (activeGroup === NEW_GROUP) LGI18n.text($('movie-title'), 'جديد'); else LGI18n.provider($('movie-title'), activeGroup, activeSection === 'movies' ? 'الأفلام' : 'المسلسلات', sectionIndex().groupLabels.get(activeGroup));
     $('movie-grid').replaceChildren();
     contentWindowStart = Math.floor(Math.max(0, Math.min(contentWindowStart, contentMaxStart(indexes.length))) / GRID_COLS) * GRID_COLS;
@@ -971,13 +1277,50 @@
   // The Magic Remote wheel is pointer input too.
   document.addEventListener('wheel', function () { pointerInput = true; }, true);
   function unfoldGrid() { if (document.body.classList.contains('grid-full')) { document.body.classList.remove('grid-full'); $('movie-focus').textContent = ''; } }
+  // New quality results re-sort the list only when the remote is outside the
+  // grid, so cards never jump under the focus.
+  // While nothing plays, the empty half names the channel under the remote:
+  // text only, nothing is loaded.
   document.addEventListener('focusin', function (event) {
+    var target = event.target;
+    if (playingIndex !== null || $('empty-state').hidden || !target.classList || !target.classList.contains('channel-button') || !$('channels').contains(target)) return;
+    var index = Number(target.dataset.index); var entry = sources[index]; if (!entry) return;
+    var title = api.channelTitle(entry.name);
+    LGI18n.provider($('empty-title'), title, 'قناة', api.compactChannelName(title, ''));
+    var provider = isGuest(index) ? entry.guestName : ((activeSource() || {}).name || '');
+    var line = [entry.group || '', provider].filter(Boolean).join(' · ');
+    $('empty-description').dataset.providerText = 'true'; $('empty-description').textContent = line + (line ? ' — ' : '') + LGI18n.t('اضغط موافق للمشاهدة');
+  });
+  var qualitySortStale = false;
+  function flushQualitySort() { if (!qualitySortStale) return; qualitySortStale = false; sortRevision += 1; }
+  document.addEventListener('focusin', function (event) {
+    if (qualitySortStale && !$('movie-grid').contains(event.target)) flushQualitySort();
     var full = !pointerInput && !watchMode && (activeSection === 'movies' || activeSection === 'series') && $('movie-browser').contains(event.target);
     if (document.body.classList.contains('grid-full') === full) return;
     document.body.classList.toggle('grid-full', full);
     if (!full) $('movie-focus').textContent = '';
     if (full && event.target.classList.contains('movie-card')) event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
+  var LANGUAGE_TAGS = { AR: 'عربي', MULTI: 'متعدد' };
+  function itemQuality(index) {
+    var entry = sources[index]; if (!entry) return 0;
+    var stored = storedRating(index); var measured = stored && stored.q ? stored.q : 0; var titled = api.titleQuality(entry.name);
+    if (!measured) return titled;
+    // The provider reply knows the size; the title may add Dolby Vision or Atmos.
+    return (Math.floor(measured / 8) || Math.floor(titled / 8)) * 8 + ((measured % 8) | (titled % 8));
+  }
+  function cardTag(index) {
+    var text = String((sources[index] || {}).name || ''); var parts = [];
+    var lang = /^\s*[|\[(]\s*([A-Za-z]{2,6})\s*[|\])]/.exec(text);
+    if (lang) { var code = lang[1].toUpperCase(); parts.push(LANGUAGE_TAGS[code] || code); }
+    return parts.concat(api.qualityTags(itemQuality(index))).join(' · ');
+  }
+  function applyCardTag(card, index) {
+    var text = cardTag(index); var tag = card.querySelector('.card-tag');
+    if (!text) { if (tag) tag.remove(); return; }
+    if (!tag) { tag = document.createElement('b'); tag.className = 'card-tag'; tag.setAttribute('aria-hidden', 'true'); tag.dataset.providerText = 'true'; card.appendChild(tag); }
+    tag.textContent = text;
+  }
   function movieCard(index) {
       var card = document.createElement('button'); card.type = 'button'; card.className = 'movie-card'; card.dataset.index = index;
       var details = sources[index] || {};
@@ -986,6 +1329,7 @@
       card.addEventListener('focus', function (event) { selected = Number(event.currentTarget.dataset.index); saveViewState(false); $('movie-focus').textContent = name.textContent; event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
       card.addEventListener('click', function () { if (activeSection === 'series') openSeries(index); else openDetails(index); });
       if (activeSection === 'movies') applyCardRating(card, index);
+      if (activeSection === 'movies' || activeSection === 'series') applyCardTag(card, index);
       if (myList.length) markCard(card, index);
       return card;
   }
@@ -1000,7 +1344,7 @@
         arrow.textContent = sort === contentSort && sortReverse ? '↑' : '↓';
       }
     });
-    LGI18n.text($('sort-button'), 'ترتيب: ' + ({ provider: 'المزوّد', newest: 'الأحدث', alpha: 'أبجدي', year: 'السنة', rating: 'التقييم', added: 'تاريخ الإضافة' }[contentSort] || 'المزوّد'));
+    LGI18n.text($('sort-button'), 'ترتيب: ' + ({ provider: 'المزوّد', newest: 'الأحدث', alpha: 'أبجدي', year: 'السنة', rating: 'التقييم', quality: 'الجودة', added: 'تاريخ الإضافة' }[contentSort] || 'المزوّد'));
     if (REVERSIBLE_SORTS.indexOf(contentSort) >= 0) $('sort-button').appendChild(document.createTextNode(sortReverse ? ' ↑' : ' ↓'));
   }
   // Movie details from the provider (get_vod_info) and, with the owner's OMDb
@@ -1019,7 +1363,7 @@
   var RATING_META = 'lg-stream-ratings-meta-v1'; var OMDB_DAILY = 900; var PREFETCH_DAILY = 800;
   var ratings = { day: '', omdb: 0 };
   try { var storedMeta = JSON.parse(localStorage.getItem(RATING_META) || 'null'); if (storedMeta) ratings = { day: String(storedMeta.day || ''), omdb: Number(storedMeta.omdb) || 0 }; } catch (_) {}
-  var ratingItems = new Map(); var ratingsLoaded = false; var ratingDb = null; var ratingWrites = new Map(); var ratingWriteTimer = null; var imdbKnown = 0; var tmdbKnown = 0;
+  var ratingItems = new Map(); var ratingsLoaded = false; var ratingDb = null; var ratingWrites = new Map(); var ratingWriteTimer = null; var imdbKnown = 0; var tmdbKnown = 0; var qualityKnown = 0;
   var RATING_SOURCES = ['both', 'web', 'imdb', 'tmdb', 'provider', 'off'];
   var ratingSource = 'both'; try { ratingSource = localStorage.getItem('lg-stream-rating-source-v1') || 'both'; } catch (_) {}
   if (RATING_SOURCES.indexOf(ratingSource) < 0) ratingSource = 'both';
@@ -1034,8 +1378,9 @@
   function setRatingItem(key, item) {
     var before = ratingItems.get(key); if (before && before.i) imdbKnown -= 1; if (item.i) imdbKnown += 1;
     if (before && before.t !== undefined) tmdbKnown -= 1; if (item.t !== undefined) tmdbKnown += 1;
+    if (before && before.q !== undefined) qualityKnown -= 1; if (item.q !== undefined) qualityKnown += 1;
     var known = function (value) { return value === undefined ? null : value; };
-    ratingItems.set(key, item); queueRatingWrite(key, [known(item.i), known(item.p), known(item.t), known(item.d)]);
+    ratingItems.set(key, item); queueRatingWrite(key, [known(item.i), known(item.p), known(item.t), known(item.d), known(item.q)]);
   }
   function loadRatings() {
     var finish = function () {
@@ -1063,6 +1408,7 @@
             var value = valueList[position] || []; var item = {};
             if (typeof value[0] === 'string') item.i = value[0]; if (typeof value[1] === 'string') item.p = value[1];
             if (typeof value[2] === 'string') item.t = value[2]; if (typeof value[3] === 'string') item.d = value[3];
+            if (typeof value[4] === 'number') { item.q = value[4]; qualityKnown += 1; }
             ratingItems.set(String(keyList[position]), item); if (item.i) imdbKnown += 1; if (item.t !== undefined) tmdbKnown += 1;
           }
           finish();
@@ -1092,14 +1438,15 @@
   function appLanguage() { return document.documentElement.lang === 'en' ? 'en' : 'ar'; }
   function ratingKey(index) { return entryKeys && entryKeys.length === sources.length && index >= 0 && index < entryKeys.length ? (activeNs ? activeNs + '|' : '') + String(entryKeys[index]) : null; }
   function storedRating(index) { var key = ratingKey(index); return key ? ratingItems.get(key) || null : null; }
-  function rememberRating(index, provider, imdb, tmdb) {
+  function rememberRating(index, provider, imdb, tmdb, quality) {
     var key = ratingKey(index); if (!key) return;
-    var old = ratingItems.get(key) || {}; var item = { i: old.i, p: old.p, t: old.t, d: old.d };
+    var old = ratingItems.get(key) || {}; var item = { i: old.i, p: old.p, t: old.t, d: old.d, q: old.q };
+    if (quality !== undefined && quality !== old.q) { item.q = quality; if (contentSort === 'quality') { qualitySortStale = true; if (!$('movie-grid').contains(document.activeElement)) flushQualitySort(); } }
     if (provider !== undefined) item.p = provider || '';
     if (imdb !== undefined) item.i = imdb || '';
     if (tmdb !== undefined) { item.t = tmdb ? tmdb.rating || '' : ''; item.d = tmdb ? tmdb.id || '' : ''; }
     setRatingItem(key, item);
-    var card = $('movie-grid').querySelector('.movie-card[data-index="' + index + '"]'); if (card) applyCardRating(card, index);
+    var card = $('movie-grid').querySelector('.movie-card[data-index="' + index + '"]'); if (card) { applyCardRating(card, index); if (quality !== undefined) applyCardTag(card, index); }
   }
   // Which rating is shown follows the owner's choice in Settings.
   function bestRating(index) {
@@ -1119,9 +1466,10 @@
   function cancelPrefetchRequest() {
     if (prefetchRequest) { var request = prefetchRequest; prefetchRequest = null; request.abort(); }
     if (tmdbPrefetchRequest) { var tmdbRequest = tmdbPrefetchRequest; tmdbPrefetchRequest = null; tmdbRequest.abort(); }
+    if (qualityRequest) { var qualityAbort = qualityRequest; qualityRequest = null; qualityAbort.abort(); }
   }
-  function scheduleAllPrefetch(delay) { schedulePrefetch(delay); scheduleTmdbPrefetch(delay); }
-  function stopAllPrefetch() { cancelPrefetchRequest(); clearTimeout(prefetchTimer); prefetchTimer = null; clearTimeout(tmdbPrefetchTimer); tmdbPrefetchTimer = null; }
+  function scheduleAllPrefetch(delay) { schedulePrefetch(delay); scheduleTmdbPrefetch(delay); scheduleQualityPrefetch(delay); }
+  function stopAllPrefetch() { cancelPrefetchRequest(); clearTimeout(prefetchTimer); prefetchTimer = null; clearTimeout(tmdbPrefetchTimer); tmdbPrefetchTimer = null; clearTimeout(qualityTimer); qualityTimer = null; }
   function prefetchProgress() { if (!$('imdb-panel').hidden) renderPrefetchStatus(); }
   function prefetchBlocked() {
     return document.hidden || unloading || playingIndex !== null || watchMode || playlistRunning || !detailsPanel.hidden || !!detailsRequest || !!ratingFillRequest || typeof AbortController !== 'function' || Date.now() - lastUserActivityAt < 20000;
@@ -1166,6 +1514,50 @@
       schedulePrefetch(retryLater ? 10 * 60 * 1000 : 1500);
     });
   }
+  // Picture/sound quality from the provider (get_vod_info), same idle rule:
+  // movies whose title says 4K/UHD/HDR first, then newest; one request every
+  // 2 s, at most QUALITY_DAILY a day so the provider account is never hammered.
+  var QUALITY_DAILY = 1500; var QUALITY_META = 'lg-stream-quality-day-v1';
+  var qualityDay = { day: '', count: 0 }; try { var storedQuality = JSON.parse(localStorage.getItem(QUALITY_META) || 'null'); if (storedQuality) qualityDay = { day: String(storedQuality.day || ''), count: Number(storedQuality.count) || 0 }; } catch (_) {}
+  var qualityTimer = null; var qualityRequest = null; var qualityQueue = null; var qualityQueueKey = null; var qualityPosition = 0; var qualityStopped = '';
+  function qualityToday() { var today = new Date().toISOString().slice(0, 10); if (qualityDay.day !== today) qualityDay = { day: today, count: 0 }; return qualityDay; }
+  function qualityPrefetchEnabled() { return prefetchOn && !!api.nativeHlsPlaylist(activePlaylistUrl); }
+  function scheduleQualityPrefetch(delay) { clearTimeout(qualityTimer); qualityTimer = null; if (qualityPrefetchEnabled() && ratingsLoaded) qualityTimer = setTimeout(runQualityPrefetch, delay); }
+  function buildQualityQueue() {
+    buildPrefetchQueue();
+    if (qualityQueueKey === prefetchQueueKey && qualityQueue) return;
+    var titled = []; var rest = [];
+    prefetchQueue.forEach(function (index) { var code = api.titleQuality(sources[index].name); (code >= 2000 * 8 || code % 8 ? titled : rest).push(index); });
+    qualityQueue = titled.concat(rest); qualityQueueKey = prefetchQueueKey; qualityPosition = 0;
+  }
+  function runQualityPrefetch() {
+    qualityTimer = null; if (!qualityPrefetchEnabled()) return;
+    if (qualityToday().count >= QUALITY_DAILY) { qualityStopped = 'daily'; prefetchProgress(); scheduleQualityPrefetch(30 * 60 * 1000); return; }
+    if (prefetchBlocked() || !!qualityRequest) { scheduleQualityPrefetch(5000); return; }
+    buildQualityQueue();
+    var target = -1; var infoUrl = null; var checked = 0;
+    while (qualityPosition < qualityQueue.length && checked < 3000) {
+      var index = qualityQueue[qualityPosition]; var item = storedRating(index) || {}; checked += 1;
+      if (item.q !== undefined) { qualityPosition += 1; continue; }
+      infoUrl = api.vodInfoUrl(activePlaylistUrl, sources[index].url);
+      if (!infoUrl) { rememberRating(index, undefined, undefined, undefined, 0); qualityPosition += 1; continue; }
+      target = index; break;
+    }
+    if (target < 0) { if (qualityPosition >= qualityQueue.length) { qualityStopped = 'done'; prefetchProgress(); } else scheduleQualityPrefetch(50); return; }
+    var controller = new AbortController(); qualityRequest = controller;
+    var timer = setTimeout(function () { controller.abort(); }, 8000);
+    qualityDay.count += 1; try { localStorage.setItem(QUALITY_META, JSON.stringify(qualityDay)); } catch (_) {}
+    fetchJson(infoUrl, controller).then(function (reply) {
+      clearTimeout(timer); if (qualityRequest === controller) qualityRequest = null;
+      if (controller.signal.aborted) { scheduleQualityPrefetch(5000); return; }
+      // No retry burst: wait 10 minutes, then try the same movie again.
+      if (reply === null) { qualityStopped = 'network'; prefetchProgress(); scheduleQualityPrefetch(10 * 60 * 1000); return; }
+      var info = api.vodDetails(reply); var stored = storedRating(target) || {};
+      rememberRating(target, stored.p === undefined ? (info ? info.rating : '') : undefined, undefined, undefined, api.vodQuality(reply));
+      qualityPosition += 1; qualityStopped = ''; prefetchProgress();
+      scheduleQualityPrefetch(2000);
+    });
+  }
   // TMDB has no daily limit: the same idle rule, one search every 0.4 s.
   var tmdbPrefetchTimer = null; var tmdbPrefetchRequest = null; var tmdbPrefetchPosition = 0; var tmdbPrefetchStopped = '';
   function tmdbPrefetchEnabled() { return prefetchOn && tmdbWanted(); }
@@ -1204,6 +1596,8 @@
       (prefetchStopped === 'daily' ? ' · اكتمل حد اليوم، يكمل غدًا' : prefetchStopped === 'done' ? ' · اكتمل كل الأفلام' : prefetchStopped === 'key' ? ' · رفض OMDb المفتاح' : prefetchStopped === 'network' ? ' · تعذر الاتصال، يعيد لاحقًا' : ''));
     if (tmdbPrefetchEnabled()) lines.push('أفلام بحثها TMDB: ' + tmdbKnown + (total ? ' من ' + total + ' فيلم' : '') +
       (tmdbPrefetchStopped === 'done' ? ' · اكتمل كل الأفلام' : tmdbPrefetchStopped === 'network' ? ' · تعذر الاتصال، يعيد لاحقًا' : ''));
+    if (qualityPrefetchEnabled()) lines.push('جودة الأفلام المفحوصة من المزود: ' + qualityKnown + (total ? ' من ' + total : '') + ' · اليوم ' + Math.min(qualityToday().count, QUALITY_DAILY) + ' من ' + QUALITY_DAILY +
+      (qualityStopped === 'daily' ? ' · اكتمل حد اليوم، يكمل غدًا' : qualityStopped === 'done' ? ' · اكتمل كل الأفلام' : qualityStopped === 'network' ? ' · تعذر الاتصال، يعيد لاحقًا' : ''));
     var text = lines.length ? lines.join('\n') : !omdbKey && !tmdbKey ? 'يحتاج مفتاح OMDb أو TMDB.' : 'متوقف.';
     LGI18n.text($('prefetch-status'), text);
   }
@@ -1246,18 +1640,21 @@
       var index = Number(cards[position].dataset.index); var entry = sources[index]; var item = storedRating(index);
       if (!entry || !ratingKey(index) || entrySection(index) !== 'movies') continue;
       item = item || {};
-      var infoUrl = item.p === undefined && providerRatingsWanted() ? api.vodInfoUrl(activePlaylistUrl, entry.url) : null;
+      var wantQuality = item.q === undefined && qualityPrefetchEnabled() && qualityToday().count < QUALITY_DAILY;
+      var infoUrl = (item.p === undefined && providerRatingsWanted()) || wantQuality ? api.vodInfoUrl(activePlaylistUrl, entry.url) : null;
       var title = item.i === undefined && omdbAllowed() ? api.omdbTitle(entryTitle(entry)) : '';
       if (item.i === undefined && omdbKey && !title && omdbAllowed()) { rememberRating(index, undefined, ''); continue; }
       var wantTmdb = item.t === undefined && tmdbWanted();
-      if (infoUrl || title || wantTmdb) target = { index: index, infoUrl: infoUrl, title: title, tmdb: wantTmdb };
+      if (infoUrl || title || wantTmdb) target = { index: index, infoUrl: infoUrl, title: title, tmdb: wantTmdb, quality: wantQuality };
     }
     if (!target) return;
+    if (target.infoUrl && qualityRequest) { ratingFillTimer = setTimeout(runRatingFill, 1000); return; }
+    if (target.infoUrl && target.quality) { qualityToday().count += 1; try { localStorage.setItem(QUALITY_META, JSON.stringify(qualityDay)); } catch (_) {} }
     var controller = new AbortController(); ratingFillRequest = controller;
     var timer = setTimeout(function () { controller.abort(); }, 8000); var failed = false; var info = null;
     (target.infoUrl ? fetchJson(target.infoUrl, controller) : Promise.resolve(undefined)).then(function (reply) {
       if (controller.signal.aborted) return;
-      if (target.infoUrl) { if (reply === null) { failed = true; return; } info = api.vodDetails(reply); rememberRating(target.index, info ? info.rating : '', undefined); }
+      if (target.infoUrl) { if (reply === null) { failed = true; return; } info = api.vodDetails(reply); rememberRating(target.index, info ? info.rating : '', undefined, undefined, api.vodQuality(reply)); }
       if (!target.title) return;
       var url = api.omdbUrl(omdbKey, target.title, itemYear(target.index) || (info && info.year));
       noteOmdbUse();
@@ -1361,7 +1758,7 @@
     };
     (infoUrl ? fetchJson(infoUrl, controller) : Promise.resolve(undefined)).then(function (reply) {
       if (controller.signal.aborted) return;
-      if (infoUrl) { cached.info = api.vodDetails(reply); remember(); if (reply !== null) rememberRating(index, cached.info ? cached.info.rating : '', undefined); }
+      if (infoUrl) { cached.info = api.vodDetails(reply); remember(); if (reply !== null) rememberRating(index, cached.info ? cached.info.rating : '', undefined, undefined, api.vodQuality(reply)); }
       return (wantTmdb ? tmdbLookup(index, cached.info, controller, lang) : Promise.resolve(undefined)).then(function (result) {
         if (controller.signal.aborted) return;
         if (wantTmdb && result) { cached.tmdb = { lang: lang, plot: result.movie ? result.movie.plot : '' }; remember(); }
@@ -1412,11 +1809,11 @@
       tmdbKey = key; $('tmdb-key').value = ''; detailsCache.forEach(function (item) { item.tmdb = undefined; });
       try { localStorage.setItem(TMDB_KEY_STORE, key); LGI18n.text($('imdb-status'), 'تم الحفظ. تقييم TMDB ووصفه يظهران في الأفلام عند توفرهما.'); }
       catch (_) { LGI18n.text($('imdb-status'), 'يعمل لهذه الجلسة فقط؛ تعذر الحفظ.'); }
-      renderImdbSettings(); scheduleTmdbPrefetch(30000); $('close-imdb').focus();
+      renderImdbSettings(); scheduleTmdbPrefetch(30000); scheduleQualityPrefetch(30000); $('close-imdb').focus();
     });
   }
   function removeTmdbKey() {
-    stopAllPrefetch(); schedulePrefetch(30000);
+    stopAllPrefetch(); schedulePrefetch(30000); scheduleQualityPrefetch(30000);
     tmdbKey = ''; detailsCache.forEach(function (item) { item.tmdb = undefined; }); try { localStorage.removeItem(TMDB_KEY_STORE); } catch (_) {}
     LGI18n.text($('imdb-status'), 'حُذف المفتاح من هذا التلفزيون.'); renderImdbSettings(); $('tmdb-key').focus();
   }
@@ -1437,11 +1834,11 @@
       omdbKey = key; $('imdb-key').value = ''; detailsCache.forEach(function (item) { item.imdb = undefined; });
       try { localStorage.setItem(OMDB_KEY_STORE, key); LGI18n.text($('imdb-status'), 'تم الحفظ. تقييم IMDb يظهر في تفاصيل الأفلام.'); }
       catch (_) { LGI18n.text($('imdb-status'), 'يعمل لهذه الجلسة فقط؛ تعذر الحفظ.'); }
-      renderImdbSettings(); schedulePrefetch(30000); $('close-imdb').focus();
+      renderImdbSettings(); schedulePrefetch(30000); scheduleQualityPrefetch(30000); $('close-imdb').focus();
     });
   }
   function removeImdbKey() {
-    stopAllPrefetch(); scheduleTmdbPrefetch(30000);
+    stopAllPrefetch(); scheduleTmdbPrefetch(30000); scheduleQualityPrefetch(30000);
     omdbKey = ''; detailsCache.forEach(function (item) { item.imdb = undefined; }); try { localStorage.removeItem(OMDB_KEY_STORE); } catch (_) {}
     LGI18n.text($('imdb-status'), 'حُذف المفتاح من هذا التلفزيون.'); renderImdbSettings(); $('imdb-key').focus();
   }
@@ -2239,14 +2636,15 @@
   }
   function renderChannels() {
     var indexes = visibleIndexes();
-    LGI18n.text($('channel-count'), indexes.length + ' قناة');
+    LGI18n.text($('channel-count'), countText(indexes.length, 'channel'));
     renderMovies(indexes);
     $('channels').replaceChildren();
     $('channel-empty').hidden = indexes.length > 0;
     LGI18n.html($('channel-empty'), sources.length ? 'لا توجد قنوات مطابقة<br><span>غيّر المجموعة أو البحث</span>' : 'قنواتك تظهر هنا<br><span>أضف مصدرًا للبدء</span>');
+    $('empty-title').dataset.providerText = 'false'; $('empty-description').dataset.providerText = 'false';
     LGI18n.text($('empty-title'), sources.length ? 'اختر قناة وابدأ المشاهدة' : 'مساحتك للمشاهدة');
-    LGI18n.text($('empty-description'), sources.length ? 'تم تحميل ' + sources.length + ' قناة أو فيديو. تنقّل بالأسهم ثم اضغط موافق.' : 'أضف رابط M3U كاملًا أو روابط مباشرة.');
-    LGI18n.text($('start-button'), sources.length ? 'تغيير القائمة' : 'إضافة قائمة M3U');
+    LGI18n.text($('empty-description'), sources.length ? 'تم تحميل ' + Number(nativeCount || sources.length).toLocaleString('en-US') + ' قناة أو فيديو. تنقّل بالأسهم ثم اضغط موافق.' : 'أضف رابط M3U كاملًا أو روابط مباشرة.');
+    LGI18n.text($('start-button'), 'إضافة قائمة M3U'); $('start-button').hidden = sources.length > 0;
     var contentMode = activeSection === 'movies' || activeSection === 'series';
     channelWindowStart = Math.max(0, Math.min(channelWindowStart, Math.max(0, indexes.length - channelWindowSize)));
     var start = contentMode ? 0 : channelWindowStart;
@@ -2264,7 +2662,7 @@
       var name = sources[index].name; var arabic = arabicChannelName(index);
       label.className = 'channel-label'; LGI18n.provider(label, name, 'المصدر ' + (index + 1), arabic);
       button.appendChild(number); button.appendChild(label);
-      if (activeSection === 'favorites' && sources.length && isGuest(sources.length - 1) && entrySection(index) === 'tv') { var tag = document.createElement('span'); tag.className = 'provider-tag'; tag.dataset.providerText = 'true'; tag.textContent = isGuest(index) ? sources[index].guestName : ((activeSource() || {}).name || ''); button.appendChild(tag); }
+      if (activeSection === 'favorites' && hasGuests() && entrySection(index) === 'tv') { var tag = document.createElement('span'); tag.className = 'provider-tag'; tag.dataset.providerText = 'true'; tag.textContent = isGuest(index) ? sources[index].guestName : ((activeSource() || {}).name || ''); button.appendChild(tag); }
       if (selectState && selectState.kind === 'channel' && selectState.items.has(index)) markSelected(button, true);
       if (moveState && moveState.kind === 'channel' && moveState.items.indexOf(index) >= 0) button.classList.add('is-moving');
       if (newFlags && newFlags[index]) { var badge = document.createElement('span'); badge.className = 'new-badge'; LGI18n.text(badge, 'جديد'); button.appendChild(badge); }
@@ -2273,6 +2671,8 @@
       button.addEventListener('click', function (event) { activateChannel(Number(event.currentTarget.dataset.index)); });
       var favorite = document.createElement('button');
       favorite.type = 'button'; favorite.className = 'favorite-button'; favorite.dataset.favoriteIndex = index;
+      // Another provider's listed channel cannot be starred here (its favourites belong to it).
+      if (isListed(index)) favorite.disabled = true;
       favorite.textContent = favorites[index] ? '★' : '☆'; favorite.setAttribute('aria-pressed', String(!!favorites[index]));
       LGI18n.attribute(favorite, 'aria-label', (favorites[index] ? 'إزالة من المفضلة: ' : 'إضافة إلى المفضلة: ') + (name ? '' : 'القناة'), name, arabic);
       favorite.addEventListener('focus', function (event) { selected = Number(event.currentTarget.dataset.favoriteIndex); event.currentTarget.scrollIntoView({ block: 'nearest' }); });
@@ -2305,7 +2705,7 @@
     if (position < channelWindowStart || position >= channelWindowStart + channelWindowSize) { channelWindowStart = Math.max(0, position - 4); renderChannels(); }
     var button = $('channels').querySelector('[data-index="' + index + '"]');
     if (button) button.focus();
-    else $('start-button').focus();
+    else (sources.length ? $('setup-button') : $('start-button')).focus();
   }
   function focusSelected() {
     // With My List open (or left for playback), focus goes back to it, not the library under it.
@@ -2399,11 +2799,15 @@
     LGI18n.provider($('channel-title'), title, 'المصدر ' + (index + 1), entrySection(index) === 'tv' ? api.compactChannelName(title, '') : '');
     if (!watchMode && activeSection === 'tv' && !intent.auto) focusChannel(index);
     var playbackSource = sources[index].url;
-    if (sources[index].guest) { if (!intent.direct && sources[index].hlsUrl) playbackSource = sources[index].hlsUrl; }
+    if (sources[index].guest) {
+      var guestHls = sources[index].hlsUrl; if (guestHls === undefined) guestHls = sources[index].hlsUrl = listedHls(sources[index]);
+      if (!intent.direct && guestHls) playbackSource = guestHls;
+    }
     else if (!intent.direct && liveTransport === 'hls' && sourceMode === 'playlist' && entrySection(index) === 'tv') {
       playbackSource = api.nativeHlsSource(playbackSource, activePlaylistUrl);
     }
     playingHls = playbackSource !== sources[index].url;
+    checkHeldList();
     if (!player.start(playbackSource, index + 1, intent.requestedAt, { watchStall: entrySection(index) === 'tv' })) return;
     if (entrySection(index) === 'movies' || entrySection(index) === 'series') setWatchMode(true);
   }
@@ -2457,6 +2861,8 @@
       var position = visibleIndexes().indexOf(index);
       $('watch-channel-number').textContent = position >= 0 ? String(position + 1) : '';
       $('watch-channel-number').hidden = position < 0;
+      var providerName = entrySection(index) !== 'tv' ? '' : isGuest(index) ? sources[index].guestName : activeSection === 'favorites' && hasGuests() ? ((activeSource() || {}).name || '') : '';
+      $('watch-provider').textContent = providerName; $('watch-provider').hidden = !providerName;
       var video = $('video-host').querySelector('video');
       var quality = index === playingIndex && video ? measuredQuality(video.videoWidth, video.videoHeight) : '';
       announcementQualityReady = !!quality;
@@ -2483,7 +2889,7 @@
     setWatchMode(false);
     playingIndex = null;
     lastConfirmIndex = null; lastConfirmAt = 0;
-    player.stop();
+    player.stop(); checkHeldList();
     updateChannelStates();
     LGI18n.provider($('channel-title'), null, 'لا يوجد بث محدد');
     $('empty-state').hidden = false;
@@ -2504,7 +2910,7 @@
     $('fullscreen-hint').hidden = !enabled;
     $('fullscreen-hint').classList.remove('channel-announcement');
     announcementIndex = null; announcementQualityReady = false;
-    $('watch-channel-number').hidden = true; $('watch-quality-row').hidden = true;
+    $('watch-channel-number').hidden = true; $('watch-quality-row').hidden = true; $('watch-provider').hidden = true;
     LGI18n.provider($('watch-channel-name'), '', isOnDemand() ? 'موافق للتحكم · رجوع للخروج' : 'موافق للقنوات · يمين للتحكم');
     requestAnimationFrame(applyPictureFit);
     if (enabled) {
@@ -2642,7 +3048,7 @@
     if (indexes.indexOf(playingIndex) < 0) {
       indexes = [];
       sources.forEach(function (entry, index) {
-        if (entry.group === sources[playingIndex].group && !entry.guest === !sources[playingIndex].guest && entryVisible(index) && entrySection(index) === 'tv') indexes.push(index);
+        if (entry.group === sources[playingIndex].group && (entry.guest || '') === (sources[playingIndex].guest || '') && !entry.guestList === !sources[playingIndex].guestList && entryVisible(index) && entrySection(index) === 'tv') indexes.push(index);
       });
     }
     watchChannelsWindow = channelWindowStart;
@@ -2687,8 +3093,9 @@
   $('media-toggle').addEventListener('click', function () { cancelSwitch(); if (retryablePlayback()) requestChannel(playingIndex, false, true); else player.toggle(); });
   $('media-close').addEventListener('click', function () { cancelSeek(); closeTrackPicker(false); $('media-controls').hidden = true; document.body.focus(); });
   $('media-exit').addEventListener('click', exitPlayback);
-  $('seek-back').addEventListener('click', function () { var video = $('video-host').querySelector('video'); if (video) queueSeek((pendingSeek === null ? video.currentTime : pendingSeek) - 30); });
-  $('seek-forward').addEventListener('click', function () { var video = $('video-host').querySelector('video'); if (video) queueSeek((pendingSeek === null ? video.currentTime : pendingSeek) + 30); });
+  // Same step as Left/Right: 1% of the length, at least 10 s.
+  $('seek-back').addEventListener('click', function () { stepSeek(false); });
+  $('seek-forward').addEventListener('click', function () { stepSeek(true); });
   $('seek-position').addEventListener('input', function () { queueSeek(Number(this.value)); });
   ['audio-language', 'subtitle-language'].forEach(function (id) {
     $(id).addEventListener('click', function () { openTrackPicker(id); });
@@ -2793,9 +3200,11 @@
   }
   function releaseActiveCatalog() {
     if (sources.length && activeCatalogRevision) saveViewState(detailsIndex !== null);
+    flushLiveSnapshot();
     sourceGeneration += 1; if (!cancelPlaylist()) return false; stop();
     clearTimeout(viewTimer); cancelProviderWork();
     automaticReleasedView = null; automaticRestoreMessage = ''; clearTimeout(autoUpdateTimer);
+    releaseProviderLists(); liveSnapshotForce = false; pendingProviderView = null;
     catalogViewRevision += 1; favoritesRevision += 1; sources = []; clearCatalogMeta(); activePlaylistUrl = null; activeCatalogRevision = null; activeCatalogSavedAt = 0; favorites = {}; activeGroup = ''; activeSection = 'tv'; sourceMode = 'manual'; selected = 0; contentWindowStart = 0; channelWindowStart = 0;
     visibleCacheKey = ''; visibleCache = []; sectionCacheKey = ''; sectionCache = null; groupLabelCacheKey = ''; groupLabelCache = new Map(); searchLiveIndexes = []; lastSearch = null;
     return true;
@@ -2870,6 +3279,8 @@
       renderPrimary(); renderGroups(); renderChannels();
     }
     activeSourceId = source.id; shownSourceId = source.id; renderSourceCard();
+    // The provider made active opens its own section.
+    delete folds[tagOf(source)]; saveFolds();
     var generation = ++sourceGeneration; var ns = nsOf(source);
     LGI18n.text($('playlist-status'), 'جارٍ تفعيل المصدر…'); LGI18n.text($('status'), 'جارٍ تفعيل المصدر…');
     sourceBusy = true; playlistControls(false);
@@ -2899,8 +3310,8 @@
     catalogStore.clearProvider(ns, sourceRecord(remaining, wasActive ? null : activeSourceId)).then(function (result) {
       sourceBusy = false; playlistControls(false);
       if (result.state !== 'complete') { LGI18n.text($('playlist-status'), 'تعذر حذف المصدر. لم نغيّر شيئًا.'); renderSourceCard(); return; }
-      [VIEW_KEY, MY_LIST_KEY, SERIES_PROGRESS_KEY, INTRO_KEY].forEach(function (base) { try { localStorage.removeItem(localKey(base, ns)); } catch (_) {} });
-      delete favoriteSnapshots[ns]; if (!wasActive) refreshGuests();
+      [VIEW_KEY, MY_LIST_KEY, SERIES_PROGRESS_KEY, INTRO_KEY, LIVE_DIRTY_KEY].forEach(function (base) { try { localStorage.removeItem(localKey(base, ns)); } catch (_) {} });
+      delete favoriteSnapshots[ns]; delete liveLists[ns || 'main']; delete liveLoading[ns || 'main']; delete liveInfo[ns]; delete folds[ns || 'main']; saveFolds(); if (!wasActive) refreshGuests();
       forgetRatings(ns);
       sourceList = remaining;
       if (shownSourceId === source.id) shownSourceId = null;
@@ -2943,7 +3354,7 @@
         return;
       }
       if (result.state === 'complete') {
-        liveTransport = next; saveFavoriteSnapshot();
+        liveTransport = next; saveFavoriteSnapshot(); scheduleLiveSnapshot(true);
         LGI18n.text($('transport-status'), 'حُفظت طريقة البث. تُطبق عند اختيار قناة أخرى أو إعادة المحاولة يدويًا.');
       } else LGI18n.text($('transport-status'), 'تعذر حفظ طريقة البث. بقي الاختيار السابق.');
       playlistControls(playlistRunning);
@@ -3128,6 +3539,7 @@
         automaticReleasedView = null;
         automaticRestoreMessage = '';
         useProvider(target, meta && meta.records);
+        if (prepared.previousActive !== target.id) { delete folds[tagOf(target)]; saveFolds(); }
         sourceList = prepared.list; activeSourceId = target.id; shownSourceId = target.id; catalogMeta.knownKeys = prepared.known; catalogMeta.newKeys = prepared.fresh;
         if (prepared.isNew || prepared.previousActive !== target.id) saveSources();
         stop(); applyCatalog(result.entries, url, saved.revision, saved.savedAt, false, saved.hiddenGroups, saved.liveTransport, prepared.keys); if (runtimeView) restoreRuntimeView(runtimeView, automatic && !document.hidden);
@@ -3318,7 +3730,7 @@
   $('groups').addEventListener('wheel', function (event) {
     var list = $('groups'); var down = event.deltaY > 0;
     if ((down && list.scrollTop + list.clientHeight < list.scrollHeight - 12) || (!down && list.scrollTop > 12)) return;
-    var groups = groupKeys(); var position = groups.indexOf(activeGroup);
+    var groups = groupKeys().filter(function (key) { return !isFoldKey(key); }); var position = groups.indexOf(activeGroup);
     if (position < 0) position = 0;
     var next = Math.max(0, Math.min(groups.length - 1, position + (down ? 12 : -12)));
     if (next === position) return;
@@ -3516,16 +3928,17 @@
   function renderCategories() {
     var live = activeSection === 'tv';
     var label = categories.find(function (item) { return item[0] === activeCategory; })[1];
-    LGI18n.text($('groups-filter'), live ? (activeCategory === 'all' ? 'المجموعات ▾' : 'المجموعات: ' + label + ' ▾') : 'المجموعات');
+    LGI18n.text($('groups-filter'), live ? (activeCategory === 'all' ? 'المجموعات' : 'المجموعات: ' + label) : 'المجموعات'); $('groups-filter').classList.toggle('has-chevron', !!live);
     $('groups-filter').setAttribute('aria-haspopup', live ? 'dialog' : 'false');
     var shortcuts = $('category-shortcuts'); shortcuts.hidden = !live || appearance.layout === 'compact';
     shortcuts.replaceChildren();
     if (shortcuts.hidden) return;
-    var choices = appearance.layout === 'tabs' ? categories.slice(0, 3).concat([['more', 'المزيد ▾']]) : categories;
+    var choices = appearance.layout === 'tabs' ? categories.slice(0, 3).concat([['more', 'المزيد']]) : categories;
     choices.forEach(function (item) {
       var button = document.createElement('button'); button.type = 'button'; LGI18n.text(button, item[1]); button.dataset.category = item[0];
       var moreActive = item[0] === 'more' && !categories.slice(0, 3).some(function (choice) { return choice[0] === activeCategory; });
-      if (moreActive) LGI18n.text(button, label + ' ▾');
+      if (item[0] === 'more') button.classList.add('has-chevron');
+      if (moreActive) LGI18n.text(button, label);
       button.setAttribute('aria-pressed', String(item[0] === activeCategory || moreActive));
       button.addEventListener('click', function () { if (item[0] === 'more') openCategories(); else selectCategory(item[0]); });
       shortcuts.appendChild(button);
@@ -3637,8 +4050,8 @@
   function customizable() { return sourceMode === 'playlist' && !!activePlaylistUrl && !!displayOrder && !!entryKeys && sources.length > 0; }
   function holdTarget(element) {
     if (!element || watchMode || watchChannels !== null || !customizable()) return null;
-    if (element.classList.contains('channel-button') && element.parentNode && element.parentNode.parentNode === $('channels') && activeSection !== 'favorites') return element;
-    if (element.classList.contains('group-button') && element.parentNode === $('groups') && element.dataset.group && element.dataset.group !== NEW_GROUP && activeSection !== 'favorites' && !(activeSection === 'series' && seriesCatalog)) return element;
+    if (element.classList.contains('channel-button') && element.parentNode && element.parentNode.parentNode === $('channels') && activeSection !== 'favorites' && !isGuest(Number(element.dataset.index))) return element;
+    if (element.classList.contains('group-button') && element.parentNode === $('groups') && element.dataset.group && element.dataset.group !== NEW_GROUP && !isProviderKey(element.dataset.group) && activeSection !== 'favorites' && !(activeSection === 'series' && seriesCatalog)) return element;
     return null;
   }
   function placeRing(target) {
@@ -3749,6 +4162,7 @@
     if (!session || !session.dirty || session.source !== activePlaylistUrl) return;
     var source = activePlaylistUrl;
     saveCustomization('حُفظت التغييرات.');
+    if (session.groupsDirty) scheduleLiveSnapshot(true);
     if (session.groupsDirty) catalogStore.saveHiddenGroups(source, hiddenGroupsCopy(), activeNs).then(function (result) {
       if (source === activePlaylistUrl && result.state !== 'complete') showOrganizeStatus('تغيّر العرض لهذه الجلسة؛ تعذر حفظ إخفاء المجموعات.');
     });
@@ -3772,6 +4186,7 @@
     var source = activePlaylistUrl; var ns = activeNs;
     var record = { key: 'customization', source: source, groupOrder: custom.groupOrder, channelOrder: custom.channelOrder, hidden: custom.hidden.slice(), names: Object.assign({}, custom.names) };
     catalogMeta.customization = record;
+    scheduleLiveSnapshot(true);
     customSaving = customSaving.then(function () { return catalogStore.saveMeta([record], null, ns); }).then(function (result) {
       if (source !== activePlaylistUrl) return;
       showOrganizeStatus(result.state === 'complete' ? message : 'تغيّر العرض لهذه الجلسة؛ تعذر حفظ التخصيص.');
@@ -3919,6 +4334,7 @@
     var source = activePlaylistUrl;
     custom = emptyCustomization(); applyItemCustomization(); setHiddenGroups(null); rebuildOrder(); catalogViewRevision += 1;
     catalogMeta.customization = null;
+    scheduleLiveSnapshot(true);
     Promise.all([catalogStore.saveMeta([], ['customization'], activeNs), catalogStore.saveHiddenGroups(source, { tv: [], movies: [], series: [] }, activeNs)]).then(function (results) {
       if (source !== activePlaylistUrl) return;
       LGI18n.text($('manager-status'), results.every(function (result) { return result.state === 'complete'; }) ? 'أُعيد الضبط: ظهر كل شيء بترتيب المزود وأسمائه.' : 'أُعيد الضبط لهذه الجلسة؛ تعذر حفظه.');
@@ -3959,7 +4375,7 @@
     $('group-manager').hidden = true; managedGroups = []; $('managed-groups').replaceChildren(); settingsReturn = null; $('settings-home').hidden = true;
     if (managedSection !== 'hidden' && managedSection !== activeSection) { activeSection = managedSection; activeGroup = ''; activeCategory = 'all'; renderPrimary(); }
     beginEdit('settings');
-    if (kind === 'group') { activeGroup = ''; renderGroups(); renderChannels(); enterSelect('group'); focusActiveGroup(); var first = $('groups').querySelector('.group-button:not([data-group=""]):not(.new-group)'); if (first) first.focus(); }
+    if (kind === 'group') { activeGroup = ''; renderGroups(); renderChannels(); enterSelect('group'); focusActiveGroup(); var first = Array.prototype.find.call($('groups').querySelectorAll('.group-button'), function (button) { return button.dataset.group && button.dataset.group !== NEW_GROUP && !isProviderKey(button.dataset.group); }); if (first) first.focus(); }
     else { renderGroups(); renderChannels(); enterSelect('channel'); focusSelected(); }
     showOrganizeStatus('موافق لتحديد العناصر، ثم اصعد لأعلى القائمة لاختيار نقل أو إخفاء. رجوع عند الانتهاء.');
   }
@@ -3978,11 +4394,12 @@
     if (target && target.isConnected && target.offsetParent) target.focus(); else if (selectState && selectState.kind === 'group') focusActiveGroup(); else focusSelected();
   }
   function updateBlueHint() {
-    if (selectState && !watchMode) { LGI18n.text($('blue-hint-text'), 'الزر الأزرق: نقل أو إخفاء المحدد، أو إلغاء'); $('blue-hint').hidden = false; $('footer-note').hidden = true; return; }
-    LGI18n.text($('blue-hint-text'), 'الزر الأزرق: خيارات (ترتيب، نقل، إعادة تسمية، إخفاء)');
-    var show = !watchMode && !selectState && !moveState && !!holdTarget(document.activeElement);
-    $('blue-hint').hidden = !show; $('footer-note').hidden = show;
-    if (!show) return;
+    if (selectState && !watchMode) { LGI18n.text($('blue-hint-text'), 'الزر الأزرق: نقل أو إخفاء المحدد، أو إلغاء'); $('blue-hint').hidden = false; return; }
+    var card = !watchMode && !selectState && !moveState && !!cardMenuTarget(document.activeElement);
+    LGI18n.text($('blue-hint-text'), card ? 'الزر الأزرق: خيارات (قائمتي)' : 'الزر الأزرق: خيارات (ترتيب، نقل، إعادة تسمية، إخفاء)');
+    var show = card || (!watchMode && !selectState && !moveState && !!holdTarget(document.activeElement));
+    $('blue-hint').hidden = !show;
+    if (!show || card) return;
     var seen = false; try { seen = localStorage.getItem(blueTipKey) === '1'; localStorage.setItem(blueTipKey, '1'); } catch (_) { seen = updateBlueHint.shown; }
     if (!seen && !updateBlueHint.shown) showOrganizeStatus('جديد: اضغط الزر الأزرق على أي قناة أو مجموعة لترتيبها أو نقلها أو إخفائها.');
     updateBlueHint.shown = true;
@@ -4017,14 +4434,15 @@
         if (key === 'ArrowDown') { event.preventDefault(); returnFromSelectBar(); return true; }
         return false;
       }
-      var kindMatches = selectState.kind === 'group' ? focused.classList.contains('group-button') && focused.parentNode === $('groups') : focused.classList.contains('channel-button');
+      var kindMatches = selectState.kind === 'group' ? focused.classList.contains('group-button') && focused.parentNode === $('groups') && !isProviderKey(focused.dataset.group) : focused.classList.contains('channel-button') && !isGuest(Number(focused.dataset.index));
       if (key === 'Enter') {
         event.preventDefault();
         if (!event.repeat && kindMatches && (selectState.kind !== 'group' || (focused.dataset.group && focused.dataset.group !== NEW_GROUP))) toggleSelected(focused);
         return true;
       }
       if (key === 'ArrowUp' && kindMatches) {
-        var first = selectState.kind === 'group' ? groupKeys().indexOf(focused.dataset.group) <= (sectionIndex().fresh.length ? 2 : 1) : visibleIndexes().indexOf(Number(focused.dataset.index)) === 0;
+        var keysAbove = selectState.kind === 'group' ? groupKeys() : null; var above = keysAbove ? keysAbove[keysAbove.indexOf(focused.dataset.group) - 1] : null;
+        var first = selectState.kind === 'group' ? (above === undefined || above === '' || above === NEW_GROUP || isProviderKey(above)) : visibleIndexes().indexOf(Number(focused.dataset.index)) === 0;
         if (first) { event.preventDefault(); (visibleControls($('select-bar'))[0] || $('select-cancel')).focus(); return true; }
       }
       return false;
@@ -4035,6 +4453,7 @@
       var target = holdTarget(document.activeElement);
       if (target) openItemMenu(target);
       else if (cardMenuTarget(document.activeElement)) openCardMenu(document.activeElement);
+      else if ((document.activeElement.classList.contains('channel-button') && isGuest(Number(document.activeElement.dataset.index))) || (document.activeElement.classList.contains('group-button') && isProviderKey(document.activeElement.dataset.group))) showOrganizeStatus('ترتيب قوائم المصادر الأخرى وإخفاؤها متاح عند تفعيل المصدر نفسه.');
       else showOrganizeStatus('الزر الأزرق يفتح خيارات القناة أو المجموعة المحددة في القائمة.');
       return true;
     }
@@ -4316,7 +4735,8 @@
     var contentDirection = document.documentElement.dir === 'ltr' ? -1 : 1;
     if ((key === 'ArrowLeft' && moveContentWindow(contentDirection)) || (key === 'ArrowRight' && moveContentWindow(-contentDirection))) { event.preventDefault(); return; }
     if (key === 'ArrowLeft' && document.activeElement.closest && document.activeElement.closest('.channels-panel')) {
-      if (document.activeElement.classList.contains('channel-button')) { document.activeElement.parentNode.querySelector('.favorite-button').focus(); event.preventDefault(); return; }
+      var star = document.activeElement.classList.contains('channel-button') ? document.activeElement.parentNode.querySelector('.favorite-button') : null;
+      if (star && !star.disabled) { star.focus(); event.preventDefault(); return; }
       var groupButton = $('groups').querySelector('.group-button.active');
       if (groupButton) groupButton.focus(); event.preventDefault(); return;
     }
@@ -4347,7 +4767,7 @@
   });
   window.addEventListener('pageshow', function () { unloading = false; restoreRetryAt = 0; scheduleAutoUpdate(); });
   window.addEventListener('pagehide', function () {
-    unloading = true; ['exit-confirm', 'settings-home', 'appearance-panel', 'category-picker'].forEach(function (id) { $(id).hidden = true; }); exitReturn = null; settingsReturn = null; clearTimeout(viewTimer); saveViewState(detailsIndex !== null); cancelPlaylist(); cancelSpeed(); speedResults = []; $('speed-results').replaceChildren(); stop();
+    unloading = true; ['exit-confirm', 'settings-home', 'appearance-panel', 'category-picker'].forEach(function (id) { $(id).hidden = true; }); exitReturn = null; settingsReturn = null; clearTimeout(viewTimer); saveViewState(detailsIndex !== null); flushLiveSnapshot(); cancelPlaylist(); cancelSpeed(); speedResults = []; $('speed-results').replaceChildren(); stop();
     if (!automaticReleasedView && sourceMode === 'playlist' && sources.length) automaticReleasedView = captureRuntimeView();
     catalogViewRevision += 1; favoritesRevision += 1; sources = []; clearCatalogMeta(); favorites = {}; activeGroup = ''; activeSection = 'tv'; selected = 0; contentWindowStart = 0; channelWindowStart = 0; renderPrimary(); renderGroups(); renderChannels();
     $('playlist-url').value = ''; inputs.forEach(function (input) { input.value = ''; });
@@ -4360,7 +4780,7 @@
     var startSource = list ? list.find(function (item) { return item.id === stored.activeId; }) || null : null;
     var ns = nsOf(startSource);
     // Each provider's favourite live channels: a few small records, read once.
-    var snapshots = Promise.all((list || [startSource]).map(function (item) { return catalogStore.loadMeta([FAVORITE_SNAPSHOT_KEY], nsOf(item)).then(function (result) { keepFavoriteSnapshot(nsOf(item), (result.records || {})[FAVORITE_SNAPSHOT_KEY]); }); }));
+    var snapshots = Promise.all((list || [startSource]).map(function (item) { return catalogStore.loadMeta([FAVORITE_SNAPSHOT_KEY, LIVE_INFO_KEY], nsOf(item)).then(function (result) { keepFavoriteSnapshot(nsOf(item), (result.records || {})[FAVORITE_SNAPSHOT_KEY]); keepLiveInfo(nsOf(item), (result.records || {})[LIVE_INFO_KEY]); }); }));
     // Every provider stopped: no catalogue is read into memory.
     if (list && !startSource) return snapshots.then(function () { return [{ state: 'stopped' }, { records: {} }, stored, list, null]; });
     return Promise.all([catalogStore.load(ns), catalogStore.loadMeta(PROVIDER_META_KEYS, ns), snapshots]).then(function (loaded) { return [loaded[0], loaded[1], stored, list, startSource]; });

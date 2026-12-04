@@ -700,3 +700,22 @@ test('TMDB TV lookup and episode progress', () => {
   assert.equal(api.episodeProgress([10, 2650]), '');
   assert.equal(api.episodeProgress(null), '');
 });
+
+test('movie quality from the provider reply and the title', () => {
+  const api = require('../app/core.js');
+  const code = (height, flags) => height * 8 + flags;
+  assert.equal(api.vodQuality({ info: { video: { width: 3840, height: 2160, color_transfer: 'smpte2084', codec_tag_string: 'dvh1' }, audio: { profile: 'Dolby Digital Plus + Dolby Atmos' } } }), code(2160, 7));
+  assert.equal(api.vodQuality({ info: { video: { width: 3840, height: 1600 } } }), code(2160, 0), 'Wide 4K films count by width');
+  assert.equal(api.vodQuality({ info: { video: { width: 1920, height: 1080, color_transfer: 'bt709' } } }), code(1080, 0));
+  assert.equal(api.vodQuality({ info: { plot: 'x' } }), 0);
+  assert.equal(api.vodQuality(null), 0);
+  assert.equal(api.titleQuality('|AR| Dune 4K HDR'), code(2160, 1));
+  assert.equal(api.titleQuality('Movie UHD Dolby Vision Atmos'), code(2160, 6));
+  assert.equal(api.titleQuality('Movie 1080p'), code(1080, 0));
+  assert.equal(api.titleQuality('Movie 2014'), 0, 'A year is not a resolution');
+  assert.equal(api.titleQuality('Shadow'), 0, 'Letters inside words are not marks');
+  const order = [code(2160, 5), code(2160, 1), code(2160, 0), code(1080, 1), code(1080, 0), code(720, 0)].map(api.qualityScore);
+  assert.deepEqual(order.slice().sort((a, b) => b - a), order, '4K+HDR+Atmos/DV, 4K+HDR, 4K, then 1080 and 720');
+  assert.equal(api.qualityScore(0), null);
+  assert.deepEqual(api.qualityTags(code(2160, 3)), ['4K', 'HDR', 'DV']);
+});
